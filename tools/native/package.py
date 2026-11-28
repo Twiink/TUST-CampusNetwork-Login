@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Build native distribution artifacts. No JavaScript runtime enters the packages."""
+"""Build native distribution artifacts without a JavaScript runtime.
+
+Supported formats are deb/rpm (Linux), exe (NSIS, Windows) and mac (zip+dmg).
+The script stages files in a temporary directory, verifies the package-size
+budget, and writes only to `dist-native/`. It does not sign Android APKs; that
+happens in Gradle, while macOS signing uses `APPLE_SIGNING_IDENTITY`.
+
+`--skip-build` packages artifacts that were already produced by CI. Without it,
+the script rebuilds the agent/UI (and Swift products on macOS) first.
+"""
 import argparse
 import os
 from pathlib import Path
@@ -43,6 +52,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='netmate-package-') as temporary:
         stage = Path(temporary)
         if kind in ('deb', 'rpm'):
+            # Both package formats share one FHS layout; only the metadata and
+            # the final builder differ.
             lib = stage / 'usr/lib/netmate-native'; lib.mkdir(parents=True)
             for name in ('netmate-agent', 'netmate-ui'):
                 shutil.copy2(binary / name, lib / name)
@@ -64,6 +75,8 @@ def main():
                 for file in (top / 'RPMS').rglob('*.rpm'):
                     shutil.copy2(file, output / f'NetMate-{VERSION}-linux-{arch}.rpm')
         elif kind == 'exe':
+            # NSIS is intentionally per-user: no elevation and no machine-wide
+            # registry writes, which also keeps the uninstaller simple.
             for name in ('netmate-agent.exe', 'netmate-ui.exe'):
                 shutil.copy2(binary / name, stage / name)
             installer = stage / 'installer.nsi'
@@ -93,6 +106,9 @@ SectionEnd
             makensis = shutil.which('makensis') or str(Path(os.environ.get('ProgramFiles(x86)', 'C:/Program Files (x86)')) / 'NSIS/makensis.exe')
             run(makensis, installer)
         else:
+            # The app bundle contains three executables: the Rust agent, the
+            # AppKit UI and the menu-bar host. The restricted WiFi entitlement
+            # is attached only to netmate-host with a real signing identity.
             import plistlib
             app = stage / 'NetMate.app'; executables = app / 'Contents/MacOS'; executables.mkdir(parents=True)
             shutil.copy2(binary / 'netmate-agent', executables / 'netmate-agent')
@@ -120,6 +136,8 @@ SectionEnd
             size = file.stat().st_size
             print(f'{file.name}: {size / 1048576:.2f} MiB')
             if size > 20 * 1048576:
+                # The update manifest enforces the same limit; failing here gives
+                # a useful error before a release draft is created.
                 raise SystemExit(f'Package exceeds 20 MiB budget: {file.name}')
 
 if __name__ == '__main__':

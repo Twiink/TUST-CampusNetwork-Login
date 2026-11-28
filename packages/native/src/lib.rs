@@ -1,5 +1,12 @@
 #![deny(clippy::all)]
 
+//! Legacy N-API bridge used by the retired Electron renderer.
+//!
+//! The 2.0 product does not load this module: the Rust agent calls
+//! `netmate-platform` directly. It remains in the workspace so the old Electron
+//! path can still be compared while native acceptance is in progress. Do not add
+//! new product features here.
+
 #[macro_use]
 extern crate napi_derive;
 

@@ -1,9 +1,24 @@
+//! Local IPC transport used by the desktop UI and the background agent.
+//!
+//! Wire format: a 4-byte big-endian length followed by that many UTF-8 JSON
+//! bytes. The length is capped by [`MAX_FRAME`] before allocation, so a corrupt
+//! or malicious peer cannot request an arbitrary buffer.
+//!
+//! Unix uses a Unix-domain socket with mode 0600 and checks the peer UID.
+//! Windows uses a named pipe whose DACL grants access only to the current owner
+//! and SYSTEM. Both transports are local-only; there is no TCP fallback.
+
 use crate::{
     protocol::*,
     store::{data_dir, private_dir},
 };
 use anyhow::{Result, bail};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// Reads one length-prefixed JSON frame.
+///
+/// The size check happens before `vec![0; n]`, which is the important ordering
+/// for untrusted input.
 pub async fn read_frame<T: serde::de::DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> Result<T> {
@@ -15,6 +30,9 @@ pub async fn read_frame<T: serde::de::DeserializeOwned>(
     stream.read_exact(&mut bytes).await?;
     serde_json::from_slice(&bytes).map_err(Into::into)
 }
+
+/// Serializes and writes one frame, flushing immediately so a request cannot sit
+/// in a userspace buffer while the peer waits for it.
 pub async fn write_frame<T: serde::Serialize>(
     stream: &mut (impl AsyncWrite + Unpin),
     value: &T,
@@ -28,10 +46,16 @@ pub async fn write_frame<T: serde::Serialize>(
     stream.flush().await?;
     Ok(())
 }
+
 #[cfg(unix)]
 pub type Stream = tokio::net::UnixStream;
 #[cfg(windows)]
 pub type Stream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+/// Stable endpoint derived from the per-user data directory.
+///
+/// On Windows the pipe name includes a hash of the directory, so two profiles
+/// or test directories do not share a server.
 pub fn endpoint() -> Result<String> {
     #[cfg(unix)]
     {
@@ -44,6 +68,10 @@ pub fn endpoint() -> Result<String> {
         Ok(format!(r"\\.\pipe\NetMateNative-{:x}", hash)[..60].to_string())
     }
 }
+
+/// Connects to the running agent, retrying briefly while a Windows pipe
+/// instance is between accepts. A missing agent fails fast so the UI can start
+/// it instead of hanging on a non-existent server.
 pub async fn connect() -> Result<Stream> {
     #[cfg(unix)]
     {
@@ -80,6 +108,11 @@ pub async fn connect() -> Result<Stream> {
         }
     }
 }
+
+/// Sends one command and returns its result.
+///
+/// A protocol-version mismatch is an error, not a compatibility negotiation:
+/// both binaries are shipped together and must agree on the snapshot schema.
 pub async fn request(command: Command) -> Result<serde_json::Value> {
     let mut stream = connect().await?;
     write_frame(&mut stream, &Request::new(command)).await?;
@@ -94,6 +127,12 @@ pub async fn request(command: Command) -> Result<serde_json::Value> {
         .result
         .ok_or_else(|| anyhow::anyhow!("后台响应为空"))
 }
+
+/// Single-instance Unix listener.
+///
+/// The lock file is held for the lifetime of the process. The socket is removed
+/// on drop, but a stale socket from a crashed process is also removed before
+/// binding, after the lock proves no live agent owns it.
 #[cfg(unix)]
 pub struct Listener {
     listener: tokio::net::UnixListener,
@@ -112,6 +151,9 @@ impl Listener {
             .read(true)
             .write(true)
             .open(dir.join("agent.lock"))?;
+        // LOCK_NB makes a second agent exit immediately instead of queueing
+        // behind the first one. The lock is the authority; the socket path alone
+        // is not, because a crashed agent can leave a stale file behind.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             bail!("NetMate 后台已运行")
         }
@@ -129,6 +171,8 @@ impl Listener {
     }
     pub async fn accept(&self) -> Result<tokio::net::UnixStream> {
         let (stream, _) = self.listener.accept().await?;
+        // File permissions are not enough on every Unix; explicitly compare the
+        // effective UID of the peer before serving any command.
         if stream.peer_cred()?.uid() != unsafe { libc::geteuid() } {
             bail!("IPC peer is not current user")
         }
@@ -141,6 +185,12 @@ impl Drop for Listener {
         let _ = std::fs::remove_file(&self.path);
     }
 }
+
+/// Single-instance Windows named-pipe listener.
+///
+/// Windows requires the next pipe instance to exist before the current client
+/// disconnects, otherwise a new client can see `ERROR_PIPE_BUSY` or
+/// `ERROR_FILE_NOT_FOUND`. `next` intentionally holds one spare instance.
 #[cfg(windows)]
 pub struct Listener {
     next: std::sync::Mutex<Option<tokio::net::windows::named_pipe::NamedPipeServer>>,
@@ -154,9 +204,9 @@ impl Listener {
         })
     }
     pub async fn accept(&self) -> Result<tokio::net::windows::named_pipe::NamedPipeServer> {
-        // A failed connect or instance creation leaves `next` empty; recreate it here
-        // instead of failing every later accept. Only one instance listens at a time,
-        // so no client can attach to an instance nobody is waiting on.
+        // A failed connect or instance creation leaves `next` empty; recreate it
+        // here instead of failing every later accept. Only one instance listens
+        // at a time, so no client can attach to an instance nobody is waiting on.
         let taken = self.next.lock().unwrap().take();
         let server = match taken {
             Some(server) => server,
@@ -167,6 +217,8 @@ impl Listener {
         Ok(server)
     }
 }
+
+/// Creates a pipe instance with an explicit DACL.
 #[cfg(windows)]
 fn pipe(first: bool) -> Result<tokio::net::windows::named_pipe::NamedPipeServer> {
     use windows::Win32::{
@@ -178,7 +230,8 @@ fn pipe(first: bool) -> Result<tokio::net::windows::named_pipe::NamedPipeServer>
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
         },
     };
-    // Owner Rights excludes Everyone/anonymous read access of the default pipe DACL.
+    // Owner Rights (OW) and SYSTEM (SY) only. This excludes the Everyone and
+    // anonymous access that the default named-pipe DACL would otherwise allow.
     let sddl: Vec<u16> = "D:P(A;;GA;;;OW)(A;;GA;;;SY)\0".encode_utf16().collect();
     let mut sd = PSECURITY_DESCRIPTOR::default();
     unsafe {

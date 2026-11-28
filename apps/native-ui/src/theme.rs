@@ -1,4 +1,9 @@
-//! Appearance belongs to the UI process; network configuration stays in the agent.
+//! Appearance persistence for the UI process.
+//!
+//! The theme is intentionally not part of `config-v1.json`: it is a per-device
+//! display preference, not network policy. Writes are debounced and performed
+//! off the UI thread because `atomic_write` calls `fsync`, which can otherwise
+//! stall the first frames of the toggle animation.
 use netmate_core::store::{atomic_write, data_dir, private_dir};
 use std::sync::{Condvar, Mutex};
 
@@ -10,6 +15,9 @@ pub fn saved_dark() -> Option<bool> {
         _ => None,
     }
 }
+
+/// Writes the theme atomically. The file is tiny, but the sync still matters:
+/// a crash during a theme change must not leave a half-written token.
 pub fn save(dark: bool) -> anyhow::Result<()> {
     let directory = data_dir()?;
     private_dir(&directory)?;

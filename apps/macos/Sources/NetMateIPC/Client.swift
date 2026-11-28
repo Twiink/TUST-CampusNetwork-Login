@@ -1,3 +1,12 @@
+/*
+ Minimal client for the Rust agent's framed-JSON IPC.
+
+ Frame layout is a 4-byte big-endian length followed by UTF-8 JSON. Every call
+ opens a fresh Unix socket; `subscribe` keeps one socket open for snapshots.
+ If the socket is missing, `request` launches the sibling `netmate-agent
+ --background` process and retries for up to five seconds. This is what makes
+ the UI usable when it is launched directly from Finder.
+*/
 import Foundation
 import Darwin
 public enum IPCError: Error { case unavailable, invalidFrame, backend(String) }

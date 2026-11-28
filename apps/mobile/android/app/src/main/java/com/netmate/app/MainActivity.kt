@@ -28,8 +28,15 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Platform Views only. Configuration and network ownership remain in :network.
- * Layout, spacing and colours follow the React Native pages in src/screens and src/components.
+ * 平台原生界面，只负责展示和编辑草稿。
+ *
+ * 配置、认证和网络状态全部由 `:network` 进程持有；Activity 通过 AIDL 的
+ * `INetwork` 请求命令并订阅 `IEvents`。这样界面被系统回收时不会中断认证，
+ * 也避免两个进程同时写 SharedPreferences。
+ *
+ * 页面采用「保留骨架、局部更新」策略：首页信号/速率等高频变化的 TextView
+ * 由 [patchMetrics] 原地更新；切换页面或配置结构变化时才 [render] 重建。
+ * 设置页的修改先写入 [config] 草稿，600 ms 防抖后调用 `save_config`。
  */
 class MainActivity : Activity() {
     private enum class Tone { Primary, Danger, Pill, Muted, Tinted, Delete, Plain, Link, Outline, OutlineDanger }
@@ -375,6 +382,7 @@ class MainActivity : Activity() {
     }
     private fun array(field:String)=config.optJSONArray(field) ?: JSONArray()
     private fun items(field:String)=(0 until array(field).length()).map{array(field).getJSONObject(it)}
+    /** 根据当前页面重建内容区；结构变化时保留滚动位置。 */
     private fun render(){
         if(!visible)return
         if(page !in listOf("运行状态","设置","日志"))page="设置"
@@ -384,6 +392,8 @@ class MainActivity : Activity() {
     /** Rebuilds the current page without losing the scroll position. */
     private fun rerender(){restoreScroll=scroller?.scrollY ?: 0;render();val target=restoreScroll;scroller?.post{scroller?.scrollTo(0,target)}}
     // ---- 运行状态 (HomeScreen.tsx) ----
+    // MARK: 首页
+
     private fun home(){
         val root=column()
         homeBody=root.box();homeSignature="";updateStatus()
@@ -712,6 +722,8 @@ class MainActivity : Activity() {
         call("save_config",next,silent=true)
     }
     private fun debounce(key:String,action:()->Unit){debounces[key]?.let{handler.removeCallbacks(it)};val task=Runnable{debounces.remove(key);action()};debounces[key]=task;handler.postDelayed(task,600)}
+    // MARK: 设置页
+
     private fun settings(){
         val root=column()
         if(config.optBoolean("authPaused"))pauseBanner(root){call("login"){feedback.text="已恢复自动认证";config.put("authPaused",false);rerender()}}
@@ -1034,6 +1046,8 @@ class MainActivity : Activity() {
         val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
         parent.addView(HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false;addView(row)},params);return row
     }
+    // MARK: 日志页
+
     private fun logs(){
         val root=column(false)
         val heading=root.box(false,margins(bottom=12))

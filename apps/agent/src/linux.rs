@@ -1,3 +1,11 @@
+//! Linux platform adapter.
+//!
+//! NetworkManager is accessed over the system D-Bus. The watcher subscribes to
+//! NetworkManager signals and logind's `PrepareForSleep`, so a resume produces
+//! an immediate check instead of waiting for the next heartbeat. Association
+//! reuses a matching NetworkManager profile or creates/updates a
+//! `NetMate-<rule>` profile, then activates it through D-Bus.
+
 use super::*;
 use futures_util::StreamExt;
 use std::collections::HashMap;

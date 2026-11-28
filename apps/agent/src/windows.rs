@@ -1,3 +1,10 @@
+//! Windows platform adapter.
+//!
+//! Native WiFi supplies connection snapshots and scan notifications; the WLAN
+//! watcher keeps its registration alive for the process lifetime. `watch`
+//! forwards interface/connection notifications, and association calls are
+//! serialized so two UI actions cannot race inside the WLAN API.
+
 use super::*;
 use std::sync::Arc;
 use windows::{

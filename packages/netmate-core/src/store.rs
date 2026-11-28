@@ -1,14 +1,27 @@
+//! Configuration persistence and OS credential storage.
+//!
+//! Passwords never enter `config-v1.json`. The JSON stores `keyring:<key>`
+//! references; [`Secrets`] resolves them through the platform credential store.
+//! Writes are transactional across both systems: newly written secrets are
+//! removed again if the atomic configuration rename fails, and old secrets are
+//! deleted only after the new file has been committed.
+
 use crate::model::Config;
 use anyhow::{Context, Result, bail};
 use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+
+/// Minimal credential-store abstraction so tests can use an in-memory map.
 pub trait Secrets: Send + Sync {
     fn get(&self, key: &str) -> Result<String>;
     fn set(&self, key: &str, value: &str) -> Result<()>;
     fn delete(&self, key: &str) -> Result<()>;
 }
+
+/// Production implementation backed by the OS keyring (Windows Credential
+/// Manager, macOS Keychain and Secret Service on Linux).
 pub struct SystemSecrets;
 impl Secrets for SystemSecrets {
     fn get(&self, k: &str) -> Result<String> {
@@ -26,6 +39,8 @@ impl Secrets for SystemSecrets {
         Ok(())
     }
 }
+
+/// Owns the on-disk configuration and its credential references.
 pub struct Store {
     path: PathBuf,
     secrets: Box<dyn Secrets>,
@@ -44,6 +59,8 @@ impl Store {
         }
         let mut config: Config = serde_json::from_slice(&std::fs::read(&self.path)?)
             .context("配置损坏，原文件已保留")?;
+        // Resolve references before validation so validation sees real values
+        // and can enforce length limits on the actual credential.
         for a in &mut config.accounts {
             a.password = self.resolve(&a.password)?;
         }
@@ -62,6 +79,18 @@ impl Store {
             bail!("配置含非凭据引用的密码")
         }
     }
+
+    /// Persists a complete configuration after the caller has applied an edit
+    /// from [`crate::model::Config::edit`] (which enforces the revision check).
+    ///
+    /// Ordering matters:
+    /// 1. validate the candidate;
+    /// 2. write new credentials under revision-scoped keys;
+    /// 3. atomically replace the JSON file;
+    /// 4. delete credentials from the previous revision that are no longer used.
+    ///
+    /// If step 3 fails, step 2 is rolled back. A crash after step 3 can leave an
+    /// orphaned credential, but never a config that references a missing one.
     pub fn save(&self, config: &Config) -> Result<()> {
         config.validate()?;
         let old = self
@@ -115,6 +144,9 @@ impl Store {
         Ok(())
     }
 }
+
+/// Returns the per-user data directory, honouring `NETMATE_DATA_DIR` for tests
+/// and measurements.
 pub fn data_dir() -> Result<PathBuf> {
     if let Some(value) = std::env::var_os("NETMATE_DATA_DIR") {
         return Ok(PathBuf::from(value));
@@ -134,6 +166,8 @@ pub fn data_dir() -> Result<PathBuf> {
         .map(|p| p.join("netmate-native"));
     base.ok_or_else(|| anyhow::anyhow!("无法确定用户数据目录"))
 }
+
+/// Creates a directory readable only by the current user on Unix.
 pub fn private_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -143,6 +177,12 @@ pub fn private_dir(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Writes a file through a synced temporary file and one rename.
+///
+/// `sync_all` happens before the rename so a crash cannot leave a truncated
+/// configuration in place. On Windows, `rename` uses the replacement semantics
+/// of the platform and keeps the old path valid until the new file is ready.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = path.with_extension("tmp");
     let mut options = std::fs::OpenOptions::new();
@@ -156,7 +196,6 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    // Rust uses a replacement rename on supported Windows and Unix filesystems.
     // Keep the old path visible until the new file is committed in one operation.
     std::fs::rename(&temp, path)?;
     Ok(())

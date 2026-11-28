@@ -13,6 +13,17 @@ import org.json.JSONArray
 import java.util.concurrent.*
 import java.io.File
 
+/**
+ * `:network` 进程的 Binder 入口，也是唯一允许保存配置和访问认证引擎的地方。
+ *
+ * 三类线程池把工作隔离：
+ * - [worker]：配置、登录、注销等串行命令；
+ * - [scanner]：WiFi 扫描，可超时回收；
+ * - [io]：日志、导出和更新，避免磁盘操作占用命令线程。
+ *
+ * `subscribe` 注册 [RemoteCallbackList]，只在有订阅者时收集快照；Activity
+ * 退到后台会解除订阅，服务不再为不可见界面生成状态 JSON。
+ */
 class NetworkService : Service() {
     private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(16))
     private val scanner = ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,SynchronousQueue<Runnable>()).apply { allowCoreThreadTimeOut(true) }

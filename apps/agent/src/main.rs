@@ -1,4 +1,18 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+//! NetMate desktop background agent.
+//!
+//! The agent owns configuration, credentials, authentication, logs and updates
+//! for Windows, macOS and Linux. UI processes are disposable: closing a window
+//! must not interrupt a recovery round or a heartbeat.
+//!
+//! There are three execution regions:
+//! - the `tokio::select!` main loop, which serializes state-changing commands;
+//! - a bounded worker pool for scan/log/update operations;
+//! - per-round recovery tasks that publish snapshots through a `watch` channel.
+//!
+//! The process is single-instance. On Unix an advisory file lock protects the
+//! socket; failure to acquire it means another agent is already serving the UI.
+
 mod integration;
 mod logging;
 mod platform;
@@ -20,11 +34,14 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+/// A command submitted by an IPC connection and the channel used for its reply.
 struct Call {
     command: Command,
     reply: oneshot::Sender<Result<Value>>,
 }
+/// One recovery round, returning the engine so session memory survives the job.
 type Job = tokio::task::JoinHandle<(Recovery<platform::Platform>, Result<()>)>;
+
 fn main() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -39,6 +56,14 @@ fn main() {
         std::process::exit(1)
     }
 }
+
+/// Process entry point after the runtime is created.
+///
+/// Dispatch order matters:
+/// 1. `--version` and platform update helpers must work without an agent;
+/// 2. `--request`/`--status` are one-shot IPC clients, not servers;
+/// 3. an already-running agent handles `--background` by returning immediately;
+/// 4. only then does this process acquire the listener and become the agent.
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).is_some_and(|value| value == "--version") {
@@ -82,6 +107,9 @@ async fn run() -> Result<()> {
     {
         return Ok(());
     }
+
+    // From here on this process is the single agent. Bind before loading the
+    // store so a second instance cannot mutate configuration before failing.
     let listener = ipc::Listener::bind()?;
     let directory = data_dir()?;
     let store = Arc::new(Store::new(&directory, Box::new(SystemSecrets))?);
@@ -93,11 +121,16 @@ async fn run() -> Result<()> {
         .unwrap()
         .append("info", "agent", "NetMate 原生后台启动", Value::Null)?;
     let (calls, mut requests) = mpsc::channel::<Call>(16);
+    // `watch` holds only the newest snapshot. A slow UI is allowed to skip
+    // intermediate states instead of blocking the recovery task.
     let (state, receiver) = watch::channel(Snapshot::default());
     let logs = logging::Sink::new(journal.clone(), state.clone());
     let mut last_notice_state = Snapshot::default();
     let mut notice_id = 0;
     let (events, mut changes) = mpsc::channel::<()>(1);
+    // Platform events are hints, not truth: the OS watcher may miss events or
+    // die. If it fails, mark monitoring degraded and retry the watcher every
+    // 15 seconds; the main loop tightens its fallback polling while degraded.
     let event_task = {
         let platform = platform.clone();
         let events = events.clone();
@@ -116,6 +149,9 @@ async fn run() -> Result<()> {
             }
         })
     };
+    // IPC server: one task per connection, with eight concurrent permits.
+    // `subscribe` connections stay open and push snapshots; ordinary commands
+    // are forwarded to the main loop for serialized handling.
     let server = {
         let calls = calls.clone();
         let receiver = receiver.clone();
@@ -214,12 +250,18 @@ async fn run() -> Result<()> {
     } else {
         "update.pkg"
     });
+
+    // Main event loop. Only this task mutates the authoritative `config` and
+    // starts/stops recovery jobs; worker tasks report through channels.
     loop {
         tokio::select! {
              _=operations.join_next(),if !operations.is_empty()=>{},
              _=tokio::signal::ctrl_c()=>break,
              result=async{match &mut job{Some(handle)=>Some(handle.await),None=>std::future::pending().await}}=>{
               job=None;
+              // A platform event can arrive while a recovery task is running.
+              // Re-check immediately when the job ends so a network change is
+              // not hidden until the next heartbeat.
               if network_dirty{network_dirty=false;next_check=tokio::time::Instant::now()+Duration::from_millis(200);}
               if let Some(Ok((engine,result)))=result{session=engine.session;offline_streak=engine.offline_streak;let mut final_state=engine.state;if let Err(error)=result{final_state.phase="failed".into();final_state.message=netmate_core::journal::redact(&error.to_string());}
                if final_state.phase=="network-changed"{next_check=tokio::time::Instant::now()+Duration::from_millis(200);}
@@ -240,7 +282,11 @@ async fn run() -> Result<()> {
              },
              Some(_)=changes.recv()=>{
         #[cfg(target_os="linux")] {suspended=platform.suspended();}
+        // Suspend aborts the current round and parks the scheduler. On resume,
+        // the event task sends another change and normal checks resume.
         if suspended{if let Some(task)=job.take(){task.abort();}next_check=tokio::time::Instant::now()+Duration::from_secs(86400);state.send_modify(|s|{s.phase="suspended".into();s.sequence+=1;});continue;}
+        // If the network identity changed while a round was in flight, cancel
+        // that round before it can publish a result for the old network.
         if job.is_some() && !matches!(state.borrow().phase.as_str(),"connecting"|"awaiting-address")
             && let Ok(actual)=platform.snapshot().await && actual.key()!=state.borrow().network.key() {
                 if let Some(task)=job.take(){task.abort();}
@@ -252,6 +298,9 @@ async fn run() -> Result<()> {
               let snapshot=state.borrow().clone();let retry=snapshot.next_retry_at.is_some_and(|t|now()>=t);
               if job.is_none(){let trigger=if !started{Trigger::Startup}else if retry{Trigger::Retry}else{Trigger::Check};job=Some(start_job(platform.clone(),config.clone(),snapshot,(session.clone(),offline_streak,portals.clone()),trigger,state.clone(),logs.clone()));started=true;}
               let heartbeat=if config.settings.enable_heartbeat{config.settings.heartbeat_interval_seconds}else{86400};
+              // When the OS watcher is degraded, use a short fallback only while
+              // the UI is alive; otherwise a hidden background process should
+              // stay on the normal heartbeat to avoid wakeups.
               let fallback=if state.borrow().monitor_degraded{if ui.as_mut().is_some_and(|child|child.try_wait().ok().flatten().is_none()){2}else{15}}else{86400};
               let interval=heartbeat.min(fallback);
               next_check=tokio::time::Instant::now()+Duration::from_secs(interval);state.send_modify(|s|{s.next_heartbeat_at=if config.settings.enable_heartbeat{Some(now()+interval*1000)}else{None};});
@@ -261,6 +310,9 @@ async fn run() -> Result<()> {
               if config.settings.auto_update{let available=available.clone();operations.spawn(async move{if let Ok(release)=netmate_core::update::check().await{*available.lock().unwrap()=release;}});}
              },
              Some(call)=requests.recv()=>{
+              // Scan/log/update work is moved off the main loop. Each gate is a
+              // semaphore so a second concurrent request fails fast with a
+              // user-readable message instead of queueing forever.
               if matches!(call.command,Command::Scan){
                if let Ok(permit)=scan_gate.clone().try_acquire_owned(){let platform=platform.clone();operations.spawn(async move{let _permit=permit;let result=platform.scan().await.and_then(|v|serde_json::to_value(v).map_err(Into::into));let _=call.reply.send(result);});}else{let _=call.reply.send(Err(anyhow::anyhow!("WiFi 正在扫描")));}continue;
               }
@@ -340,12 +392,16 @@ fn start_job(
 ) -> Job {
     tokio::spawn(async move {
         let mut engine = Recovery::new(platform, config, snapshot);
+        // Session memory is passed into the new task explicitly; the engine
+        // owns it for the duration of the round and returns it when done.
         engine.session = memory.0;
         engine.offline_streak = memory.1;
         engine.portals = memory.2;
         let last_phase = std::sync::Mutex::new(String::new());
         let result = engine
             .run(trigger, |snapshot| {
+                // Log only phase transitions, not every poll. The UI receives the
+                // full snapshot through `watch`; the journal is for later audit.
                 if *last_phase.lock().unwrap() != snapshot.phase {
                     logs.write(
                         if snapshot.phase == "failed" {
@@ -388,6 +444,8 @@ fn journal_request(
             Ok(json!(generation))
         }
         Command::ExportLogs { query, format } => {
+            // Keep only one export. A stale file from an earlier session may
+            // contain credentials the user expected to be gone.
             let export = directory.join("exports");
             std::fs::create_dir_all(&export)?;
             for entry in std::fs::read_dir(&export)? {

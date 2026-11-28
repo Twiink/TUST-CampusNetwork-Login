@@ -10,7 +10,16 @@ import java.util.concurrent.Future
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
-/** One serial engine for foreground, background, manual login and logout. */
+/**
+ * 前台、后台、手动登录和注销共用的串行认证引擎。
+ *
+ * 所有状态变更都在单线程 [executor] 上执行，避免心跳与手动登录同时访问
+ * Session、重连任务和门户客户端。取消通过 [reconnectGeneration] 递增实现：
+ * 旧任务在每个等待点检查代数，发现被接管后直接退出，不再发布结果。
+ *
+ * 网络身份用 SSID/BSSID/安全类型/IPv4 组成；身份变化时旧的
+ * `authenticatedKey`/`internetKey` 不再有效。
+ */
 object AutoAuthEngine {
     const val TRIGGER_MANUAL = "manual"
     const val TRIGGER_NETWORK = "network"

@@ -1,3 +1,14 @@
+//! macOS platform adapter.
+//!
+//! CoreWLAN queries and association live in `netmate-platform`; this module
+//! owns the macOS-specific lifecycle:
+//! - launch and supervise the Swift menu-bar host;
+//! - serialize association requests;
+//! - write a LaunchAgent plist for login startup.
+//!
+//! Notifications are emitted by the Swift host from snapshots, so `notify` here
+//! is intentionally a no-op.
+
 use super::*;
 #[derive(Clone)]
 pub struct Platform {

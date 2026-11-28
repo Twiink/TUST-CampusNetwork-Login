@@ -1,6 +1,14 @@
 #![cfg(target_os = "windows")]
-// Windows Native WiFi 实现：WlanOpenHandle + WlanEnumInterfaces + WlanQueryInterface，
-// 事件由 WlanRegisterNotification 推送，避免 netsh spawn 与 3s 轮询。
+//! Windows WiFi and IP snapshots.
+//!
+//! Uses Native WiFi (`WlanOpenHandle` + `WlanEnumInterfaces` +
+//! `WlanQueryInterface`) and `GetAdaptersAddresses`, never `netsh`. Event-driven
+//! updates come from `WlanRegisterNotification`, so the agent does not need a
+//! three-second polling loop.
+//!
+//! Native WiFi returns variable-length arrays; the parser indexes them through
+//! raw pointers rather than Rust array bounds, because a machine with more than
+//! one adapter would otherwise panic on the first entry.
 use crate::{Error, NativeNetworkInfo, NativeWifiInfo, NetworkCallback, Result, Status};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;

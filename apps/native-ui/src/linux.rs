@@ -1,3 +1,15 @@
+//! GTK4 implementation of the NetMate pages.
+//!
+//! This file is the behavioural reference for the other native clients:
+//! - the sidebar contains the brand card, page navigation and theme switch;
+//! - the home page renders one account card, recovery progress and a metric strip;
+//! - settings edits a draft JSON document and saves it through the agent;
+//! - logs use cursor pages and a virtualized list model.
+//!
+//! Widgets are rebuilt only when the rendered page changes. Frequently changing
+//! labels (countdowns, signal values) are retained and patched in place, which
+//! avoids a full tree rebuild on every snapshot.
+
 use crate::client::{self, Event};
 use gtk::{cairo, gio, glib, prelude::*};
 use netmate_core::{
@@ -47,6 +59,9 @@ struct Ui {
     log_generation: u64,
     log_model: gtk::StringList,
 }
+/// Creates the GTK application, loads the CSS, subscribes to the agent and
+/// shows the first page. GTK's activate signal is also used to re-present an
+/// existing window, so launching the UI twice does not create two windows.
 pub fn run() {
     let app = gtk::Application::builder()
         .application_id("com.netmate.native.ui")
@@ -1873,6 +1888,10 @@ fn restore_scroll(scroll: &gtk::ScrolledWindow, target: f64) {
         }
     });
 }
+/// Rebuilds the active page only when its identity changes.
+///
+/// Snapshot updates on the same page patch retained widgets; this function is
+/// the slower structural path used for navigation and config changes.
 fn render(state: &Rc<RefCell<Ui>>) {
     let (body, page) = {
         let ui = state.borrow();
@@ -2037,6 +2056,9 @@ fn number_row(
         ));
     });
 }
+/// Settings is a draft editor: text and combo changes update `Ui.config`
+/// immediately, then a debounced `save_config` commits one revision. This
+/// keeps tab/typing state alive while the agent echoes the saved config back.
 fn settings_page(state: &Rc<RefCell<Ui>>, content: &gtk::Box) {
     let config = state.borrow().config.clone();
     if config.is_null() {
@@ -2923,6 +2945,7 @@ fn wifi_editor(state: &Rc<RefCell<Ui>>, old: Value) {
     });
     d.present();
 }
+/// App version, update controls and the license/legacy notes.
 fn about_page(state: &Rc<RefCell<Ui>>, content: &gtk::Box) {
     // Prototype layout: a version card beside the name, then features | update and project info.
     let hero = row(content, 36);
@@ -3135,6 +3158,8 @@ fn reload_logs(state: &Rc<RefCell<Ui>>) {
     };
     send(state, Command::Logs(q));
 }
+/// Cursor-paginated log view. The visible list is rebuilt when filters or the
+/// generation change; loading more rows only appends to the existing model.
 fn logs_page(state: &Rc<RefCell<Ui>>, body: &gtk::Box) {
     let heading = page_title(body, "运行日志");
     heading.set_spacing(14);

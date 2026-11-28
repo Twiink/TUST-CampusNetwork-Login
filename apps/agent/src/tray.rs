@@ -1,3 +1,10 @@
+//! System tray front end.
+//!
+//! Linux uses StatusNotifierItem through `ksni`; Windows has a native Win32
+//! implementation in `win_tray.rs`. Tray actions are submitted as normal agent
+//! commands, so they follow exactly the same validation and serialization path
+//! as UI requests.
+
 use super::*;
 #[cfg(target_os = "linux")]
 fn submit(calls: &mpsc::Sender<Call>, command: Command) {

@@ -1,3 +1,21 @@
+/*
+ NetMate macOS AppKit client.
+
+ The UI is deliberately a thin view over the same JSON snapshots and commands
+ used by the GTK4 and Win32 clients. It never parses portal responses and never
+ stores credentials; `NetMateIPC.Client` talks to the Rust agent over the
+ Unix-domain socket.
+
+ Page structure mirrors `apps/native-ui/src/linux.rs`:
+   sidebar -> 运行状态 / 设置 / 日志 / 关于
+   home    -> account card, recovery progress and live WiFi metrics
+   settings-> accounts, WiFi rules, nearby scan and behaviour switches
+   logs    -> cursor-paginated list with filters and export
+
+ AppKit controls are retained between snapshots. Rebuilding the whole window
+ on every heartbeat would lose first responder state and make the theme toggle
+ flicker; page functions patch existing labels instead.
+*/
 import AppKit
 import ObjectiveC
 import NetMateIPC
@@ -83,13 +101,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     var renderedPage = ""
     var pageScroll: NSScrollView?
     var readySent = false
-    // Home page
+    // MARK: - Home state
     var home: NSStackView?
     var homeSignature = ""
     /// Countdown views; `true` reads the heartbeat deadline, `false` the retry deadline.
     var countdowns = [(NSView, NSTextField, Bool)]()
     var ticker: Timer?
-    // Settings page
+    // MARK: - Settings state
     var scan: [JSON]?
     var scanning = false
     weak var scanButton: NetMateButton?
@@ -100,11 +118,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     var edits = [Edit]()
     var changeHandlers = [ObjectIdentifier: (String) -> Void]()
     var debounces = [String: Timer]()
-    // About page
+    // MARK: - About state
     var update = JSON()
     var updateLabel: NSTextField?
     var updateActions: NSStackView?
-    // Log page
+    // MARK: - Log state
     var entries = [JSON]()
     var table: NSTableView?
     var query = JSON()
@@ -654,6 +672,8 @@ extension App {
         let chars = Array(username)
         return stride(from: 0, to: chars.count, by: 4).map { String(chars[$0..<min($0 + 4, chars.count)]) }.joined(separator: " ")
     }
+    // MARK: - Home page
+
     func refreshHome() {
         guard page == "运行状态", let home else { return }
         let signature = homeSignatureValue()
@@ -1105,6 +1125,8 @@ extension App {
             field?.stringValue = "\(stepper.integerValue)"; schedule(stepper.integerValue)
         }
     }
+    // MARK: - Settings page
+
     func settingsPage(_ content: NSStackView) {
         guard !config.isEmpty else { text("加载中...", in: content); return }
         let settings = settingsValue
@@ -1552,6 +1574,8 @@ extension App {
 // MARK: 关于
 extension App {
     /// Prototype layout: a version card beside the name, then 核心功能 | 更新检查 and 项目信息.
+    // MARK: - About page
+
     func aboutPage(_ content: NSStackView) {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
         let hero = hstack(36, in: content, fill: true)
@@ -1682,6 +1706,8 @@ extension App {
     /// Toolbar fields share the 34 px control height and are centred in their row.
     func logControlHeight(_ view: NSView) { view.heightAnchor.constraint(equalToConstant: 34).isActive = true }
     func reloadLogs() { cursor = nil; cursors = []; loadLogs() }
+    // MARK: - Logs page
+
     func logsPage() {
         let heading = pageTitle("运行日志")
         let subtitle = tag("连接、认证与恢复记录，保留最近 7 天", in: heading, size: 13, color: NetMateColors.secondary)

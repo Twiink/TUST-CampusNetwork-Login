@@ -1,3 +1,15 @@
+/*
+ Campus-card appearance layer for the AppKit client.
+
+ Colours are semantic tokens (ground, field, line, text, gold, ok, danger)
+ rather than literal values at call sites. `NSColor(name:)` providers resolve
+ each token against the current appearance, so a system theme change updates
+ existing controls without rebuilding the page.
+
+ The custom views at the bottom draw the same cards, badges, rules and toggle
+ as `netmate.css`; keeping them here avoids importing a web renderer or a
+ third-party UI framework.
+*/
 import AppKit
 
 // Visual source of truth: design/netmate-card.html (「校园一卡通」), ported to GTK in

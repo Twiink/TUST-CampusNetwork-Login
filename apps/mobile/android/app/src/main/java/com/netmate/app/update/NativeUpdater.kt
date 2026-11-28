@@ -16,6 +16,14 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
+/**
+ * Android APK 更新器。
+ *
+ * 更新索引使用编译期公钥验证 Ed25519 签名；下载通过系统 DownloadManager
+ * 完成，安装前再校验包名、版本、签名摘要和文件长度，防止索引被替换或
+ * 下载被截断。状态只保存在本进程内存和 `netmate_native_updates` 中，
+ * 不把下载 URL 或令牌写进配置。
+ */
 internal class NativeUpdater(private val context: Context) {
     private var verificationKey: String? = null
     private data class Verification(val error: String? = null, val installed: Boolean = false)

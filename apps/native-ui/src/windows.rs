@@ -1,5 +1,15 @@
 #![allow(unsafe_op_in_unsafe_fn)]
-//! Win32 pages that mirror the React desktop pages; `linux.rs` defines the shared behavior.
+//! Win32 implementation of the NetMate pages.
+//!
+//! `linux.rs` defines the shared information architecture; this file reproduces
+//! it with native controls and a small GDI surface layer. The page is retained
+//! between snapshots and controls are patched by id, because destroying and
+//! recreating native windows on every heartbeat would flicker and lose focus.
+//!
+//! All coordinates are expressed in 96-DPI content units and scaled at draw
+//! time, so window resizing and per-monitor DPI changes do not require a second
+//! layout implementation.
+
 mod appearance;
 use crate::client::{self, Event};
 use appearance::{Badge, Btn, Font, Ink, Look, Palette, Shape, Surface, scale};
@@ -1128,6 +1138,9 @@ fn trace(stage: &str) {
     }
 }
 
+/// Registers window classes, creates the main window and enters the Win32
+/// message loop. The agent connection and state subscription are established
+/// before the first page is rendered.
 pub fn run() {
     unsafe {
         if let Ok(existing) = FindWindowW(w!("NetMateNativeUi"), None) {
@@ -1378,6 +1391,10 @@ fn page_group(page: u16) -> u16 {
     }
 }
 /// Rebuilds the sidebar and the current page; drafts keep typed text across rebuilds.
+/// Rebuilds the active page when its identity or width changes.
+///
+/// Native child windows are retained between heartbeat snapshots; page
+/// functions patch existing controls by id to preserve focus and scroll.
 unsafe fn render(h: HWND) {
     trace(&format!("render page={}", ui().page));
     let rect = client(h);
@@ -2283,6 +2300,7 @@ unsafe fn account_card(
     }
     y + DECK.1.max(total) + 22
 }
+/// Home: account card, recovery failures, live metrics and WiFi details.
 unsafe fn home_page(h: HWND) {
     let (snapshot, config) = {
         let s = ui();
@@ -2557,6 +2575,7 @@ unsafe fn empty_box(h: HWND, x: i32, y: i32, width: i32, message: &str) -> i32 {
     set_bottom(boxed, bottom + 24);
     bottom + 24
 }
+/// Settings: draft-based account/WiFi editors, scan results and behaviour rows.
 unsafe fn settings_page(h: HWND) {
     let config = ui().config.clone();
     anchor(h, 0, "账号配置");
@@ -3612,6 +3631,7 @@ unsafe fn apply_log_filter(h: HWND) {
     }
     reload_logs();
 }
+/// Logs: filter toolbar, paginated rows and the detail/export actions.
 unsafe fn logs_page(h: HWND) {
     let (query, rows, dark) = {
         let s = ui();
@@ -4023,6 +4043,7 @@ unsafe fn detail_page(h: HWND) {
         go(h, LOGS)
     });
 }
+/// About: version, signed update state and project links.
 unsafe fn about_page(h: HWND) {
     // Layout as in linux.rs: a 320×200 version card beside the name, then 核心功能 | 更新检查
     // over 项目信息.

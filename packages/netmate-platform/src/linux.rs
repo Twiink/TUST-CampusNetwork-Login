@@ -1,4 +1,13 @@
-// Linux nl80211 快照实现：常量来自内核 UAPI（ABI 稳定），避免 bindgen 依赖。
+//! Linux WiFi and IP snapshots.
+//!
+//! This module talks to nl80211 directly instead of spawning `iw`, `nmcli` or
+//! `ip`. Constants come from the stable kernel UAPI; keeping them here avoids a
+//! bindgen build dependency and makes the parser available on minimal systems.
+//!
+//! The netlink reader is deliberately defensive: multicast dumps can end without
+//! `NLMSG_DONE`, a truncated trailing message is ignored, and unknown security
+//! suites do not get downgraded to WPA2. [`watch_network`] joins the `mlme`
+//! multicast group and debounces bursts into one callback.
 use crate::{Error, NativeNetworkInfo, NativeWifiInfo, NetworkCallback, Result, Status};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};

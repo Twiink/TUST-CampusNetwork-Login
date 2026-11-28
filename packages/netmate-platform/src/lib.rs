@@ -1,4 +1,15 @@
 //! OS network snapshots without Node, JavaScript or a GUI runtime.
+//!
+//! Each platform module exposes two blocking queries plus, where the OS supports
+//! it, a push watcher:
+//! - [`current_wifi`] returns the associated SSID/BSSID/security and link data;
+//! - [`network_info`] returns the IPv4/IPv6/MAC/gateway/DNS of the active path;
+//! - `watch_network` (Linux/Windows) calls a callback when the association or
+//!   link state changes.
+//!
+//! Linux reads nl80211/netlink directly, Windows uses Native WiFi, and macOS
+//! uses CoreWLAN. The agent treats all three as the same [`NativeWifiInfo`] and
+//! [`NativeNetworkInfo`] DTOs, so the recovery engine stays platform-neutral.
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
 #[cfg(target_os = "linux")]
@@ -38,6 +49,7 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeWifiInfo {
+    /// SSID is absent when the interface is down or permission is denied.
     pub ssid: Option<String>,
     pub bssid: Option<String>,
     pub rssi: Option<i32>,

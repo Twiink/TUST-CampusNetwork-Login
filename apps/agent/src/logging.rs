@@ -1,3 +1,10 @@
+//! Asynchronous log sink for recovery and platform messages.
+//!
+//! The recovery task must never block on SQLite, so writes go through a bounded
+//! channel to one dedicated thread. The thread coalesces up to 64 records per
+//! transaction and records dropped messages as a warning instead of growing an
+//! unbounded queue.
+
 use netmate_core::{
     journal::{Journal, LogWrite},
     model::Snapshot,
@@ -8,12 +15,16 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     mpsc::{SyncSender, sync_channel},
 };
+
+/// Producer-side handle. `try_send` is intentional: a full queue drops the
+/// message and increments `dropped` rather than stalling network recovery.
 #[derive(Clone)]
 pub struct Sink {
     tx: SyncSender<(String, String)>,
     dropped: Arc<AtomicUsize>,
 }
 impl Sink {
+    /// Starts the background writer and returns a cloneable producer.
     pub fn new(journal: Arc<Mutex<Journal>>, state: tokio::sync::watch::Sender<Snapshot>) -> Self {
         let (tx, rx) = sync_channel::<(String, String)>(128);
         let dropped = Arc::new(AtomicUsize::new(0));
@@ -52,6 +63,11 @@ impl Sink {
         });
         Self { tx, dropped }
     }
+
+    /// Writes one message, truncating on a UTF-8 boundary at 4 KiB.
+    ///
+    /// Truncation before enqueueing bounds queue memory even when a platform
+    /// error contains a large payload.
     pub fn write(&self, level: &str, message: &str) {
         let mut message = message.to_string();
         if message.len() > 4096 {

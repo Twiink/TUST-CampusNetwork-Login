@@ -1,3 +1,15 @@
+//! Signed release metadata and streaming artifact verification.
+//!
+//! Trust chain:
+//! 1. the update index is fetched over HTTPS;
+//! 2. the selected [`Release`] fields are verified with the Ed25519 public key
+//!    compiled into the binary;
+//! 3. the artifact is streamed to disk and checked against the signed length
+//!    and SHA-256 digest before it is offered to the installer.
+//!
+//! The private key is never part of a build. Only the release workflow has it,
+//! and only `tools/native/manifest.py` uses it to sign the index.
+
 use anyhow::{Result, bail};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -6,6 +18,8 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
+
+/// One signed release entry for a single platform/architecture.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Release {
@@ -17,13 +31,24 @@ pub struct Release {
     pub sha256: String,
     pub signature: String,
 }
+
 impl Release {
+    /// Canonical byte string covered by the signature.
+    ///
+    /// Field order and separators are part of the protocol; changing them
+    /// invalidates every previously published signature.
     pub fn signed_message(&self) -> String {
         format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
             self.version, self.platform, self.arch, self.url, self.length, self.sha256
         )
     }
+
+    /// Verifies the metadata signature and the constraints that are safe to
+    /// enforce before downloading anything.
+    ///
+    /// The URL must be HTTPS with no embedded credentials, the length must be
+    /// non-zero and bounded, and the platform/arch must match this binary.
     pub fn verify(&self, key: &str) -> Result<()> {
         use ed25519_dalek::{Signature, Verifier, VerifyingKey};
         let bytes = base64::engine::general_purpose::STANDARD.decode(key)?;
@@ -48,6 +73,11 @@ impl Release {
         }
         Ok(())
     }
+
+    /// Verifies an already-downloaded artifact against the signed metadata.
+    ///
+    /// The file is hashed in 32 KiB chunks; a multi-hundred-megabyte artifact
+    /// is never loaded into memory.
     pub fn verify_file(&self, path: &Path) -> Result<()> {
         let mut file = std::fs::File::open(path)?;
         if file.metadata()?.len() != self.length {
@@ -67,6 +97,12 @@ impl Release {
         }
         Ok(())
     }
+
+    /// Downloads to a `.partial` file, verifies it, then atomically renames it.
+    ///
+    /// A failed download removes the partial file. The declared length is
+    /// enforced while streaming, so a server cannot send more bytes than the
+    /// signed metadata promises.
     pub async fn download(&self, path: &Path, progress: impl Fn(u64)) -> Result<()> {
         let temp = path.with_extension("partial");
         let result = async {
@@ -107,6 +143,12 @@ impl Release {
         result
     }
 }
+
+/// Fetches the update index and selects the newest compatible release.
+///
+/// A build without `NETMATE_UPDATE_ENDPOINT` or `NETMATE_UPDATE_PUBLIC_KEY` is
+/// intentionally not updatable: returning `Ok(None)` would hide a packaging
+/// mistake, so this reports an explicit error instead.
 pub async fn check() -> Result<Option<Release>> {
     let endpoint = option_env!("NETMATE_UPDATE_ENDPOINT")
         .ok_or_else(|| anyhow::anyhow!("此构建尚未配置签名更新源"))?;
@@ -158,6 +200,8 @@ pub async fn check() -> Result<Option<Release>> {
     }
     Ok(release)
 }
+
+/// Parses a strict `major.minor.patch` version, optionally prefixed with `v`.
 fn version(v: &str) -> Option<(u32, u32, u32)> {
     let p: Vec<_> = v
         .trim_start_matches('v')

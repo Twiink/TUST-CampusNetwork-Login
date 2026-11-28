@@ -1,6 +1,18 @@
+//! Process and OS integration that cannot live in the UI crate.
+//!
+//! This module launches the platform UI, hands installers to the OS, and on
+//! macOS performs the privileged-looking swap in a short-lived helper process.
+//! Keeping it here means the UI never needs write access to its own bundle and
+//! the agent can stay alive while the window process restarts.
+
 use anyhow::Result;
 use netmate_core::update::Release;
 use std::{path::Path, process::Stdio};
+
+/// Starts the sibling UI executable with no inherited stdin.
+///
+/// The UI is intentionally a child of the agent only for lifecycle tracking;
+/// closing it must not terminate the agent.
 pub fn open_ui() -> Result<tokio::process::Child> {
     let exe = std::env::current_exe()?;
     let ui = exe.with_file_name(if cfg!(windows) {
@@ -12,6 +24,12 @@ pub fn open_ui() -> Result<tokio::process::Child> {
         .stdin(Stdio::null())
         .spawn()?)
 }
+
+/// Hands a verified artifact to the platform installer.
+///
+/// Linux uses the system package manager through `pkexec`; Windows starts the
+/// NSIS installer; macOS re-executes this binary with `--apply-update` so the
+/// app bundle can be replaced after the current process exits.
 pub fn install(path: &Path, release: &Release) -> Result<()> {
     let _ = release;
     #[cfg(target_os = "linux")]
@@ -44,6 +62,12 @@ pub fn install(path: &Path, release: &Release) -> Result<()> {
     Ok(())
 }
 #[cfg(target_os = "macos")]
+/// Replaces an installed `.app` after verifying both the signed archive and the
+/// extracted bundle.
+///
+/// The running application is asked to exit by the caller before this helper
+/// starts. The old bundle is renamed to a sibling backup and restored if the
+/// final rename fails. Only an app inside a `.app` bundle is supported.
 pub fn apply_update(args: &[String]) -> Result<()> {
     let archive = std::path::PathBuf::from(
         args.get(2)

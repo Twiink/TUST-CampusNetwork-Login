@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Create and verify a signed native update index; private keys stay in the environment."""
+"""Create and verify the signed native update index.
+
+The index is a JSON array of `Release` objects. Each signature covers exactly
+version/platform/arch/url/length/sha256, matching `netmate_core::update`.
+The private key is read from `NETMATE_UPDATE_PRIVATE_KEY`; it is never written
+to disk or embedded in an artifact. The public key must match the one compiled
+into the application, otherwise the release fails before publication.
+"""
 import argparse
 import base64
 import hashlib
@@ -13,6 +20,7 @@ from cryptography.hazmat.primitives import serialization
 
 
 def message(release):
+    # Keep this field order identical to Release::signed_message in Rust.
     return '\n'.join(str(release[key]) for key in ('version','platform','arch','url','length','sha256')).encode()
 
 def main():

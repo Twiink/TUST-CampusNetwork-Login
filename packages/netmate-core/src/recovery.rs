@@ -1,14 +1,33 @@
+//! WiFi selection, portal authentication and recovery state machine.
+//!
+//! [`Recovery::run`] is one bounded round. It never loops forever: each round
+//! either reaches a terminal state (`online`, `offline`, `paused`, `cancelled`,
+//! `failed`) or returns a `cooldown` deadline for the agent to schedule later.
+//! This makes the engine testable and prevents two heartbeat ticks from running
+//! overlapping recovery rounds.
+//!
+//! Identity checks surround every network call. `same_network` re-reads the OS
+//! snapshot after an await point and aborts the round if the device roamed to a
+//! different SSID/BSSID/IPv4. Without that guard, a slow portal response from
+//! the old network could mark the new network as authenticated.
+
 use crate::{
     auth::{PROBES, PortalPool},
     model::*,
 };
 use anyhow::{Result, bail};
 use std::{future::Future, sync::Arc, time::Duration};
+
+/// The OS boundary required by the engine. Tests implement this trait with an
+/// in-memory fake instead of touching real WiFi hardware.
 pub trait Wifi: Send + Sync + 'static {
     fn snapshot(&self) -> impl Future<Output = Result<Network>> + Send;
     fn scan(&self) -> impl Future<Output = Result<Vec<Network>>> + Send;
     fn connect(&self, rule: &WifiRule) -> impl Future<Output = Result<()>> + Send;
 }
+
+/// Why a recovery round started. Manual triggers keep working even when the
+/// corresponding automatic switch is disabled; background triggers respect it.
 #[derive(Clone)]
 pub enum Trigger {
     Startup,
@@ -17,6 +36,8 @@ pub enum Trigger {
     Retry,
     Connect(String),
 }
+
+/// Persistent recovery engine state plus one round's working set.
 pub struct Recovery<P: Wifi> {
     pub platform: Arc<P>,
     pub config: Config,
@@ -26,6 +47,7 @@ pub struct Recovery<P: Wifi> {
     pub probes: Vec<String>,
     pub portals: Arc<PortalPool>,
 }
+
 impl<P: Wifi> Recovery<P> {
     pub fn new(platform: Arc<P>, config: Config, state: Snapshot) -> Self {
         Self {
@@ -38,8 +60,18 @@ impl<P: Wifi> Recovery<P> {
             portals: Arc::new(PortalPool::default()),
         }
     }
+
+    /// Runs one recovery round.
+    ///
+    /// `publish` is called whenever user-visible state changes. The callback may
+    /// persist or broadcast the snapshot, but must not block: it is invoked on
+    /// the recovery task and a slow UI must not stall authentication.
     pub async fn run(&mut self, trigger: Trigger, publish: impl Fn(&Snapshot)) -> Result<()> {
         let mut network = self.platform.snapshot().await?;
+
+        // Association without an address is common right after resume or DHCP
+        // renewal. Delay the portal decision briefly instead of declaring the
+        // network authenticated or failed at the first empty IPv4.
         if network.enabled && network.ssid.is_some() && network.ipv4.is_none() {
             self.state.network = network.clone();
             self.state.phase = "awaiting-address".into();
@@ -55,6 +87,9 @@ impl<P: Wifi> Recovery<P> {
                 network = self.platform.snapshot().await?;
             }
         }
+
+        // A cooldown belongs to the previous round. Keep it only while the same
+        // network is still selected; a genuine network change starts fresh.
         let mut cooldown = self.state.next_retry_at.filter(|time| *time > now());
         self.state.has_connected |= network.connected();
         if self.state.network.key() != network.key() {
@@ -70,6 +105,10 @@ impl<P: Wifi> Recovery<P> {
         self.state.next_retry_at = None;
         let n = &self.state.network;
         let previously_online = self.state.internet_reachable;
+
+        // Explicit WiFi rules win. For an unknown network, use the campus
+        // heuristic: a TUST/CU_TUST SSID on a 10/8 address is assumed to need
+        // portal authentication.
         self.state.requires_auth = self
             .config
             .wifi_rules
@@ -87,6 +126,10 @@ impl<P: Wifi> Recovery<P> {
             publish(&self.state);
             return Ok(());
         }
+
+        // Startup and runtime recovery are separate user choices. A startup run
+        // must not associate a new WiFi when "keep current connection" is on,
+        // and a runtime check must not switch WiFi when automatic reconnect is off.
         if matches!(trigger, Trigger::Startup)
             && !self.config.settings.startup_auto_connect
             && (!n.connected() || !self.config.settings.auto_reconnect)
@@ -99,6 +142,9 @@ impl<P: Wifi> Recovery<P> {
             trigger,
             Trigger::Login | Trigger::Connect(_) | Trigger::Retry
         );
+
+        // Even a connected network may only have portal access. Probe before
+        // treating the saved authentication flag as proof of internet access.
         if !matches!(trigger, Trigger::Connect(_)) && n.connected() {
             let identity = n.key();
             let client = self.portals.for_network(n)?;
@@ -121,6 +167,9 @@ impl<P: Wifi> Recovery<P> {
             } else if matches!(trigger, Trigger::Check)
                 && (previously_online || self.offline_streak > 0)
             {
+                // Heartbeat failures are debounced. A single transient DNS or
+                // probe failure must not tear down a working association; only
+                // reaching the configured threshold falls through to recovery.
                 self.offline_streak += 1;
                 if self.offline_streak < self.config.settings.heartbeat_failure_threshold {
                     publish(&self.state);
@@ -141,6 +190,8 @@ impl<P: Wifi> Recovery<P> {
                 return Ok(());
             }
             if let Some(deadline) = cooldown {
+                // A heartbeat during cooldown is a status update, not a new
+                // recovery round. Preserve the original deadline.
                 self.state.phase = "cooldown".into();
                 self.state.next_retry_at = Some(deadline);
                 publish(&self.state);
@@ -154,6 +205,10 @@ impl<P: Wifi> Recovery<P> {
             .filter(|w| self.state.network.matches(w))
             .max_by_key(|w| usize::from(w.bssid.is_some()) + usize::from(w.security.is_some()))
             .cloned();
+
+        // Auto-create a rule for an unknown campus network only when it has a
+        // real address. This lets first-run users authenticate without a manual
+        // setup step while avoiding rules for half-associated networks.
         if current.is_none() && self.state.network.ssid.is_some() {
             let name = self.state.network.ssid.clone().unwrap();
             if !self.config.wifi_rules.iter().any(|w| w.ssid == name)
@@ -193,6 +248,12 @@ impl<P: Wifi> Recovery<P> {
             .as_ref()
             .map(|w| w.id.clone())
             .or_else(|| self.state.target_id.clone());
+
+        // Candidate construction is trigger-specific:
+        // - manual Connect: exactly the requested rule;
+        // - manual Login: the current rule (or a synthetic current one);
+        // - startup with keep-current: only the current rule;
+        // - normal recovery: every auto-connect rule, including the current one.
         let mut candidates = match &trigger {
             Trigger::Connect(id) => vec![
                 self.config
@@ -280,6 +341,9 @@ impl<P: Wifi> Recovery<P> {
                         continue;
                     }
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+                    // Association and DHCP are asynchronous. Poll the OS snapshot
+                    // for a bounded interval instead of assuming connect() means
+                    // "ready for a portal request".
                     loop {
                         let network = self.platform.snapshot().await?;
                         if network.connected() && network.matches(&candidate) {
@@ -318,6 +382,9 @@ impl<P: Wifi> Recovery<P> {
                     }
                     self.state.phase = "authenticating".into();
                     publish(&self.state);
+                    // Accounts are tried in the user's linked order. Only when
+                    // no account is linked does the current account serve as a
+                    // fallback.
                     let mut accounts: Vec<_> = candidate
                         .linked_account_ids
                         .iter()
@@ -359,6 +426,10 @@ impl<P: Wifi> Recovery<P> {
                 }
                 self.state.phase = "verifying".into();
                 publish(&self.state);
+                // A fresh portal login is confirmed once: the portal response is
+                // authoritative and a second probe may race with policy routing.
+                // An already-authenticated network uses the heartbeat threshold
+                // so a transient probe failure does not erase a valid session.
                 let confirmations = if candidate.requires_auth && !self.state.authenticated {
                     1
                 } else {
@@ -393,6 +464,9 @@ impl<P: Wifi> Recovery<P> {
                     return Ok(());
                 }
                 if self.state.authenticated {
+                    // Distinguish "portal accepted credentials" from "internet
+                    // actually works". This is a common captive-portal failure
+                    // mode and must remain visible to the user.
                     reason = "门户已认证，但互联网不可达".into();
                     break;
                 }
@@ -408,6 +482,8 @@ impl<P: Wifi> Recovery<P> {
         }
         self.state.phase = "failed".into();
         self.state.message = "所有候选网络均未恢复".into();
+        // Automatic rounds schedule another attempt; a manual login/connect
+        // reports the failure immediately and leaves scheduling to the user.
         if self.config.settings.auto_reconnect
             && !matches!(trigger, Trigger::Login | Trigger::Connect(_))
         {
@@ -419,6 +495,10 @@ impl<P: Wifi> Recovery<P> {
         publish(&self.state);
         Ok(())
     }
+
+    /// Re-reads the network after an await point and invalidates the round when
+    /// the identity changed. Returning `false` means the caller must stop without
+    /// publishing success or failure for the old network.
     async fn same_network(&mut self, identity: &str, publish: &impl Fn(&Snapshot)) -> Result<bool> {
         let actual = self.platform.snapshot().await?;
         if actual.enabled && actual.key() == identity {

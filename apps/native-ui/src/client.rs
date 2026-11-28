@@ -1,3 +1,10 @@
+//! UI-side IPC client and background subscription.
+//!
+//! The UI keeps exactly one shared subscription. A command is sent on a
+//! separate short-lived connection, so a long-running log export cannot block
+//! state updates. If the agent is missing, the client starts the sibling
+//! `netmate-agent` binary and waits briefly for its socket/pipe.
+
 use netmate_core::{ipc, protocol::*};
 use serde_json::Value;
 use std::time::Duration;
@@ -32,6 +39,10 @@ pub fn report(message: String) {
         let _ = events.try_send(Event::Error(None, message));
     }
 }
+
+/// Starts the UI-side IPC worker and returns a command sender plus an event
+/// receiver. The worker owns a current-thread Tokio runtime; UI code remains
+/// synchronous and never blocks on IPC directly.
 pub fn start() -> (
     async_channel::Sender<Command>,
     async_channel::Receiver<Event>,
@@ -64,6 +75,9 @@ pub fn start() -> (
                 }
             }
             let push = events.clone();
+            // Subscription loop: reconnect after an agent restart, and re-read
+            // the config once because the restarted agent may have a newer
+            // revision than the UI's cached copy.
             let subscription = tokio::spawn(async move {
                 // One message per outage; the config is re-read once the agent is back,
                 // because a restarted agent may hold a newer revision.
@@ -103,6 +117,9 @@ pub fn start() -> (
                 }
             });
             let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+            // Commands are independent short-lived requests. The permit gate
+            // prevents a burst of clicks from creating unbounded connections;
+            // an over-limit command is reported instead of silently dropped.
             let mut jobs = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {

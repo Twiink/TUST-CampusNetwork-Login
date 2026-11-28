@@ -1,3 +1,15 @@
+//! Bounded SQLite log journal.
+//!
+//! The journal is an index, not an append-only file: every row stores its own
+//! byte cost, which lets pruning stop exactly at the configured budget without
+//! scanning message bodies. WAL keeps readers and the writer independent, while
+//! `max_page_count` and an incremental vacuum bound disk growth.
+//!
+//! Retention is enforced on open and whenever the budget is exceeded. Queries
+//! use a `(generation, timestamp, id)` cursor, so a page remains stable even
+//! while new rows arrive and a cleared journal is rejected instead of silently
+//! returning rows from a previous generation.
+
 use crate::model::now;
 use anyhow::{Result, bail};
 use rusqlite::{Connection, params};
@@ -6,6 +18,9 @@ use serde_json::{Value, json};
 use std::{io::Write, path::Path};
 const RETENTION: u64 = 7 * 24 * 3600 * 1000;
 const BUDGET: u64 = 20 * 1024 * 1024;
+
+/// Stable cursor page request. `level`/`source`/`keyword` are empty for “all”;
+/// `limit` is clamped to 200 by the journal.
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LogQuery {
@@ -17,6 +32,8 @@ pub struct LogQuery {
     pub start_time: Option<u64>,
     pub end_time: Option<u64>,
 }
+
+/// Owns the SQLite connection and the in-memory byte accounting used to prune.
 pub struct Journal {
     db: Connection,
     pub generation: u64,
@@ -24,13 +41,21 @@ pub struct Journal {
     budget: u64,
     pending: u32,
 }
+
+/// One log row before redaction and serialization.
 pub struct LogWrite {
     pub level: String,
     pub source: String,
     pub message: String,
     pub data: Value,
 }
+
 impl Journal {
+    /// Opens or creates the database, applies pragmas and prunes old rows.
+    ///
+    /// `cache_size=-512` means a 512 KiB cache, not 512 pages. `mmap_size=0`
+    /// avoids mapping a potentially large file into every process. The WAL and
+    /// page limits are chosen to keep the idle working set predictable.
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512; PRAGMA mmap_size=0; PRAGMA busy_timeout=3000; PRAGMA wal_autocheckpoint=128; PRAGMA journal_size_limit=1048576; PRAGMA max_page_count=8192;
@@ -55,6 +80,7 @@ impl Journal {
         journal.prune()?;
         Ok(journal)
     }
+
     pub fn append(&mut self, level: &str, source: &str, message: &str, data: Value) -> Result<()> {
         self.append_batch(&[LogWrite {
             level: level.into(),
@@ -63,6 +89,13 @@ impl Journal {
             data,
         }])
     }
+
+    /// Appends a batch in one transaction.
+    ///
+    /// A batch either commits completely or leaves the journal unchanged. This
+    /// matters for the logging sink: a bad oversized row must not partially
+    /// write the preceding rows. All fields are redacted before their byte cost
+    /// is measured, so the on-disk budget matches what a reader can see.
     pub fn append_batch(&mut self, entries: &[LogWrite]) -> Result<()> {
         let tx = self.db.transaction()?;
         let mut added = 0;
@@ -95,6 +128,10 @@ impl Journal {
         }
         Ok(())
     }
+
+    /// Deletes expired rows, then removes the oldest rows in 64-row chunks until
+    /// the byte budget is met. The removal query and the accounting use the same
+    /// ordering, so the reported size cannot drift from the actual table.
     fn prune(&mut self) -> Result<()> {
         self.db.execute(
             "DELETE FROM logs WHERE timestamp < ?1",
@@ -117,9 +154,16 @@ impl Journal {
             .execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA incremental_vacuum(128);")?;
         Ok(())
     }
+
     pub fn query(&self, q: &LogQuery) -> Result<Value> {
         self.page(q, true)
     }
+
+    /// Fetches one page using the cursor tuple `(generation, timestamp, id)`.
+    ///
+    /// The query orders by `timestamp DESC, id DESC` and fetches `limit + 1`
+    /// rows to decide `hasMore` without a second count. A page is capped at
+    /// 1 MiB of serialized JSON in addition to the row limit.
     fn page(&self, q: &LogQuery, include_total: bool) -> Result<Value> {
         let cursor = q
             .cursor
@@ -180,6 +224,12 @@ impl Journal {
             json!({"entries":entries,"nextCursor":next,"hasMore":has_more,"generation":self.generation,"total":total}),
         )
     }
+
+    /// Streams every matching row to a writer, page by page.
+    ///
+    /// The caller owns the file and must delete it on failure. JSON output is
+    /// wrapped in one object and written incrementally; text output is one line
+    /// per entry. No full history is ever materialized in memory.
     pub fn export(&self, q: &LogQuery, mut writer: impl Write, format: &str) -> Result<u64> {
         let mut page = q.clone();
         page.cursor = None;
@@ -227,6 +277,11 @@ impl Journal {
         writer.flush()?;
         Ok(count)
     }
+
+    /// Clears all rows and increments the generation.
+    ///
+    /// An old cursor becomes invalid immediately, which prevents a UI from
+    /// appending stale pages after the user clears the log.
     pub fn clear(&mut self) -> Result<u64> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM logs", [])?;
@@ -239,6 +294,12 @@ impl Journal {
         Ok(self.generation)
     }
 }
+
+/// Redacts both portal URLs and key/value secrets in free-form text.
+///
+/// The URL rule is intentionally broad: a full eportal URL contains the
+/// username, credential and client address in its query string, and is never
+/// useful in a log. The key/value rule covers JSON, query strings and shell-style output.
 pub fn redact(text: &str) -> String {
     if text.contains("/eportal/portal/") {
         return "[门户请求地址已脱敏]".into();

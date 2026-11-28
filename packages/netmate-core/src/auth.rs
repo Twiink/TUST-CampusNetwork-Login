@@ -1,20 +1,40 @@
+//! Campus portal client and internet-availability probes.
+//!
+//! The portal implementation is intentionally small and deterministic:
+//! - requests are bound to the current WiFi IPv4 address, so they cannot leak
+//!   through a VPN or a previously selected interface;
+//! - redirects and proxies are disabled, because a captive portal often answers
+//!   with a redirect instead of the expected JSONP;
+//! - response bodies are streamed with a hard 8 KiB cap, so a hostile or broken
+//!   portal cannot make the agent allocate unbounded memory.
+
 use crate::model::{Account, Network};
 use anyhow::{Result, bail};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{sync::Mutex, time::Duration};
+
+/// Connectivity-check endpoints. They return 204 only when the request reached
+/// the real internet, not the captive portal.
 pub const PROBES: [&str; 3] = [
     "http://connectivitycheck.platform.hicloud.com/generate_204",
     "http://connect.rom.miui.com/generate_204",
     "http://www.google.cn/generate_204",
 ];
+
+/// A portal HTTP client bound to one local address.
 #[derive(Clone)]
 pub struct Portal {
     client: reqwest::Client,
 }
+
 /// One source-bound pool for the current network. Changing identity drops idle sockets.
 #[derive(Default)]
 pub struct PortalPool(Mutex<Option<(String, Portal)>>);
+
 impl PortalPool {
+    /// Reuses the client while the network identity is unchanged. A new BSSID or
+    /// IPv4 address creates a fresh pool so idle sockets cannot carry the old
+    /// session to the new network.
     pub fn for_network(&self, network: &Network) -> Result<Portal> {
         let key = network.key();
         let mut cached = self.0.lock().unwrap();
@@ -28,7 +48,12 @@ impl PortalPool {
         Ok(client)
     }
 }
+
 impl Portal {
+    /// Builds a client with a fixed source address and short timeouts.
+    ///
+    /// `no_proxy` is deliberate: a user-level HTTP proxy would turn a campus
+    /// portal probe into a request from somewhere else and produce false results.
     pub fn new(ip: Option<std::net::IpAddr>) -> Result<Self> {
         let mut builder = reqwest::Client::builder()
             .no_proxy()
@@ -44,6 +69,12 @@ impl Portal {
             client: builder.build()?,
         })
     }
+
+    /// Probes all URLs concurrently and returns on the first 204.
+    ///
+    /// A 200 response is not enough: captive portals commonly answer with a
+    /// login page and status 200. The caller can stop waiting as soon as one
+    /// probe proves real internet access.
     pub async fn online(&self, urls: &[String]) -> bool {
         let mut pending = FuturesUnordered::new();
         for url in urls {
@@ -57,6 +88,11 @@ impl Portal {
         }
         false
     }
+
+    /// Sends one portal login request and parses its JSON/JSONP result.
+    ///
+    /// The 8 KiB cap applies to the decoded bytes, not the declared content
+    /// length, so chunked responses are bounded as well.
     pub async fn login(&self, account: &Account, network: &Network) -> Result<String> {
         let url = login_url(account, network)?;
         let mut response = self
@@ -81,6 +117,13 @@ impl Portal {
         }
         parse_login(std::str::from_utf8(&bytes)?)
     }
+
+    /// Logs out of the specified portal server.
+    ///
+    /// Logout is best-effort at the recovery layer; this function only reports
+    /// whether the server accepted the request. The caller pauses automatic
+    /// authentication separately, so a failed logout cannot immediately trigger
+    /// a new login loop.
     pub async fn logout(&self, server: &str) -> Result<()> {
         let mut response = self
             .client
@@ -112,6 +155,12 @@ impl Portal {
         Ok(())
     }
 }
+
+/// Builds the exact eportal login URL used by the TUST portal.
+///
+/// The account is encoded as `,0,<username><isp-suffix>`. Query pairs are
+/// appended through `url::Url`, then three characters are restored to their
+/// portal-specific spelling because the server compares the raw query string.
 pub fn login_url(a: &Account, n: &Network) -> Result<String> {
     let suffix = match a.isp.as_str() {
         "cucc" => "@unicom",
@@ -152,6 +201,11 @@ pub fn login_url(a: &Account, n: &Network) -> Result<String> {
         .replace('*', "%2A")
         .replace("%7E", "~"))
 }
+
+/// Extracts the JSON payload from either bare JSON or a JSONP wrapper.
+///
+/// This is data parsing, not script evaluation: only the substring between the
+/// first `(` and the last `)` is passed to `serde_json`.
 pub fn jsonp(body: &str) -> Result<serde_json::Value> {
     let text = body.trim();
     let payload = if text.starts_with('{') {
@@ -168,6 +222,11 @@ pub fn jsonp(body: &str) -> Result<serde_json::Value> {
     };
     serde_json::from_str(payload).map_err(|_| anyhow::anyhow!("门户响应格式无效"))
 }
+
+/// Interprets a login response.
+///
+/// `status == 1` and the legacy “已经在线” message are both success. Any other
+/// status is reported as a credential/ISP error rather than a transport error.
 pub fn parse_login(body: &str) -> Result<String> {
     let value = jsonp(body)?;
     let msg = value["msg"].as_str().unwrap_or("");

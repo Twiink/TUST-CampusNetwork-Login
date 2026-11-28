@@ -1,3 +1,9 @@
+//! Native Win32 tray icon and context menu.
+//!
+//! A hidden message-only window receives tray callbacks and power broadcasts.
+//! Menu actions are forwarded through the same `Call` channel as IPC commands,
+//! never executed on the window thread.
+
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use std::sync::OnceLock;
