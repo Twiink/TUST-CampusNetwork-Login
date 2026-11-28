@@ -1,27 +1,27 @@
 /*
- NetMate macOS AppKit client.
+ NetMate 的 macOS AppKit 客户端。
 
- The UI is deliberately a thin view over the same JSON snapshots and commands
- used by the GTK4 and Win32 clients. It never parses portal responses and never
- stores credentials; `NetMateIPC.Client` talks to the Rust agent over the
- Unix-domain socket.
+ 这里刻意只做“薄视图”：界面通过 `NetMateIPC.Client` 从 Rust 后台读取 JSON
+ 快照、发送命令，与 GTK4、Win32 和 Android 客户端使用同一套业务语义。
+ AppKit 进程不解析校园门户响应，也不读取或保存账号密码；凭据、认证和恢复
+ 始终由后台持有，因此关闭窗口或重启界面不会中断正在进行的认证。
 
- Page structure mirrors `apps/native-ui/src/linux.rs`:
-   sidebar -> 运行状态 / 设置 / 日志 / 关于
-   home    -> account card, recovery progress and live WiFi metrics
-   settings-> accounts, WiFi rules, nearby scan and behaviour switches
-   logs    -> cursor-paginated list with filters and export
+ 页面结构与 `apps/native-ui/src/linux.rs` 保持一致：
+   侧边栏 -> 运行状态 / 配置设置 / 运行日志 / 关于
+   运行状态 -> 账号卡、恢复进度、网络指标和 WiFi 详情
+   配置设置 -> 账号、WiFi 规则、附近扫描和启动/心跳/更新开关
+   运行日志 -> 游标分页、级别筛选、详情和导出
 
- AppKit controls are retained between snapshots. Rebuilding the whole window
- on every heartbeat would lose first responder state and make the theme toggle
- flicker; page functions patch existing labels instead.
+ 快照到达时不会重建整个窗口：AppKit 控件在多次刷新之间保留，页面函数只
+ 增量修改标签和列表。否则每次心跳都会丢失输入焦点、滚动位置和弹窗状态，
+ 主题切换也会出现闪烁。只有切换页面或配置结构变化时才重建内容区。
 */
 import AppKit
 import ObjectiveC
 import NetMateIPC
 
-// Page structure and behaviour follow apps/native-ui/src/linux.rs, which mirrors the original
-// React pages under apps/desktop/src/pages; colours come from Appearance.swift (netmate.css).
+// 页面结构和交互行为以 apps/native-ui/src/linux.rs 为基准，该文件又对应旧版
+// React 页面；颜色统一来自 Appearance.swift，因此四个原生客户端的视觉语义一致。
 
 private var actionKey: UInt8 = 0
 final class Action: NSObject {
@@ -101,13 +101,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     var renderedPage = ""
     var pageScroll: NSScrollView?
     var readySent = false
-    // MARK: - Home state
+    // MARK: - 运行状态页状态
+    // 首页使用 renderedPage/homeSignature 判断是否需要重建或原地更新；
+    // 倒计时视图与 timer 分开保存，避免每秒刷新都重建整张卡片。
     var home: NSStackView?
     var homeSignature = ""
     /// Countdown views; `true` reads the heartbeat deadline, `false` the retry deadline.
     var countdowns = [(NSView, NSTextField, Bool)]()
     var ticker: Timer?
-    // MARK: - Settings state
+    // MARK: - 配置设置页状态
+    // 扫描结果、未保存表单草稿、正在执行的编辑和防抖定时器都留在这里。
+    // 配置保存成功后会重新读取后台 revision，不能把旧草稿覆盖到新配置上。
     var scan: [JSON]?
     var scanning = false
     weak var scanButton: NetMateButton?
@@ -118,11 +122,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     var edits = [Edit]()
     var changeHandlers = [ObjectIdentifier: (String) -> Void]()
     var debounces = [String: Timer]()
-    // MARK: - About state
+    // MARK: - 关于页状态
+    // 更新状态来自后台签名校验后的快照；页面只展示结果和触发下载/安装。
     var update = JSON()
     var updateLabel: NSTextField?
     var updateActions: NSStackView?
-    // MARK: - Log state
+    // MARK: - 运行日志页状态
+    // cursor 与 generation 共同标识一次查询；筛选或清空日志后旧响应必须丢弃，
+    // 否则迟到的分页结果会和新的日志列表混在一起。
     var entries = [JSON]()
     var table: NSTableView?
     var query = JSON()
@@ -270,7 +277,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         DispatchQueue.main.async { sheet.contentView = nil; sheet.close() }
     }
 
-    // MARK: IPC
+    // MARK: 进程间通信
+    // 普通请求在后台队列执行，结果切回主线程更新 AppKit。这样界面线程不会
+    // 因为等待 socket、磁盘导出或门户状态而卡死；失败统一写入 feedback。
 
     func request(_ op: String, _ args: Any? = nil, _ done: @escaping (Any) -> Void = { _ in }, failed: ((String) -> Void)? = nil) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -323,7 +332,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     }
     func go(_ name: String) { page = name; render() }
 
-    // MARK: View helpers
+    // MARK: 通用视图辅助
+    // 这些函数只创建控件和约束，不直接访问后台状态，便于各页面复用同一套
+    // 间距、字体、可访问性名称和按钮行为。
 
     func retain(_ action: Action, on object: NSObject) {
         objc_setAssociatedObject(object, &actionKey, action, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
@@ -594,7 +605,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     }
 }
 
-// MARK: Rendering and the 运行状态 page
+// MARK: 渲染入口与运行状态页
 extension App {
     func scrolled(in parent: NSView) -> (NSScrollView, NSStackView) {
         let content = TopAlignedStack(); content.orientation = .vertical; content.alignment = .leading; content.spacing = 24
@@ -672,7 +683,9 @@ extension App {
         let chars = Array(username)
         return stride(from: 0, to: chars.count, by: 4).map { String(chars[$0..<min($0 + 4, chars.count)]) }.joined(separator: " ")
     }
-    // MARK: - Home page
+    // MARK: - 运行状态页
+    // 只有页面结构或关键字段变化时才重建卡片；信号、速率和倒计时则保留
+    // 原控件并原地 patch，避免高频快照导致闪烁和焦点丢失。
 
     func refreshHome() {
         guard page == "运行状态", let home else { return }
@@ -1125,7 +1138,9 @@ extension App {
             field?.stringValue = "\(stepper.integerValue)"; schedule(stepper.integerValue)
         }
     }
-    // MARK: - Settings page
+    // MARK: - 配置设置页
+    // 设置页编辑的是本地 config 草稿：输入立即反映到界面，经过防抖后
+    // 才调用 save_config。因此保存失败时必须回读后台配置，不能假装已生效。
 
     func settingsPage(_ content: NSStackView) {
         guard !config.isEmpty else { text("加载中...", in: content); return }
@@ -1468,7 +1483,7 @@ extension App {
     }
 }
 
-// MARK: Edit sheets
+// MARK: 配置编辑弹窗
 extension App {
     func makeSheet(_ title: String, height: CGFloat = 620) -> (NSWindow, NSStackView) {
         let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: height), styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -1574,7 +1589,9 @@ extension App {
 // MARK: 关于
 extension App {
     /// Prototype layout: a version card beside the name, then 核心功能 | 更新检查 and 项目信息.
-    // MARK: - About page
+    // MARK: - 关于页
+    // 版本、更新状态和项目信息来自快照；下载期间由 pollUpdate 轮询，
+    // 安装动作必须交给后台校验和 OS，不在窗口进程内直接替换 App。
 
     func aboutPage(_ content: NSStackView) {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
@@ -1706,7 +1723,9 @@ extension App {
     /// Toolbar fields share the 34 px control height and are centred in their row.
     func logControlHeight(_ view: NSView) { view.heightAnchor.constraint(equalToConstant: 34).isActive = true }
     func reloadLogs() { cursor = nil; cursors = []; loadLogs() }
-    // MARK: - Logs page
+    // MARK: - 运行日志页
+    // 列表按游标分页；筛选条件、日志 generation 或页面重建时才清空模型，
+    // “加载更多”只追加行，避免已选中的日志行和滚动位置被重置。
 
     func logsPage() {
         let heading = pageTitle("运行日志")

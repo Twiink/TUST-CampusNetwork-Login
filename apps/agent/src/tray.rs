@@ -1,9 +1,8 @@
-//! System tray front end.
+//! 系统托盘前端。
 //!
-//! Linux uses StatusNotifierItem through `ksni`; Windows has a native Win32
-//! implementation in `win_tray.rs`. Tray actions are submitted as normal agent
-//! commands, so they follow exactly the same validation and serialization path
-//! as UI requests.
+//! Linux 通过 `ksni` 使用 StatusNotifierItem；Windows 在 `win_tray.rs` 中使用
+//! 原生 Win32 实现。托盘菜单动作会转换成普通代理命令，因此与 UI 请求走完全
+//! 相同的校验、串行化和持久化路径。
 
 use super::*;
 #[cfg(target_os = "linux")]

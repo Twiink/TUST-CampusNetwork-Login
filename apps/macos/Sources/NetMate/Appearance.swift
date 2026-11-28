@@ -1,19 +1,20 @@
 /*
- Campus-card appearance layer for the AppKit client.
+ AppKit 客户端的校园卡视觉层。
 
- Colours are semantic tokens (ground, field, line, text, gold, ok, danger)
- rather than literal values at call sites. `NSColor(name:)` providers resolve
- each token against the current appearance, so a system theme change updates
- existing controls without rebuilding the page.
+ 页面只引用 ground、field、line、text、gold、ok、danger 等语义色，而不是
+ 在调用点散落十六进制字面量。`NSColor(name:)` 的动态 provider 会在每次绘制
+ 时按当前 NSAppearance 解析颜色，因此系统日夜切换能立即更新已有控件，
+ 不需要销毁并重建页面。
 
- The custom views at the bottom draw the same cards, badges, rules and toggle
- as `netmate.css`; keeping them here avoids importing a web renderer or a
- third-party UI framework.
+ 文件底部的自定义视图负责绘制卡片、徽章、分隔线和日夜开关，视觉参数与
+ `netmate.css` 保持一致。把这些绘制集中在这里，可以避免为了复用几个样式
+ 而引入 WebView 或额外的 UI 框架，同时让 macOS 与 GTK/Win32 的外观保持同步。
 */
 import AppKit
 
-// Visual source of truth: design/netmate-card.html (「校园一卡通」), ported to GTK in
-// apps/native-ui/src/linux.rs and netmate.css; the day/night toggle is design/toggle-pen.html.
+// 视觉基准是 design/netmate-card.html（「校园一卡通」），随后移植到 GTK 的
+// apps/native-ui/src/linux.rs 与 netmate.css；日夜开关来自 design/toggle-pen.html。
+// 修改颜色或阴影时应先核对这三个基准，避免只改 macOS 导致平台之间出现视觉漂移。
 enum NetMateColors {
     static func hex(_ value: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255,

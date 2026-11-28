@@ -1,17 +1,17 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-//! NetMate desktop background agent.
+//! NetMate 桌面后台代理。
 //!
-//! The agent owns configuration, credentials, authentication, logs and updates
-//! for Windows, macOS and Linux. UI processes are disposable: closing a window
-//! must not interrupt a recovery round or a heartbeat.
+//! Windows、macOS、Linux 的配置、凭据、认证、日志和更新都由本进程持有。
+//! UI 进程是可丢弃的：关闭窗口不能中断恢复轮次或心跳，这也是托盘/菜单栏
+//! 能在无窗口时继续工作的前提。
 //!
-//! There are three execution regions:
-//! - the `tokio::select!` main loop, which serializes state-changing commands;
-//! - a bounded worker pool for scan/log/update operations;
-//! - per-round recovery tasks that publish snapshots through a `watch` channel.
+//! 进程内有三类执行区域：
+//! - `tokio::select!` 主循环：串行处理会改变配置或认证状态的命令；
+//! - 有上限的工作任务：扫描、日志和更新等耗时操作；
+//! - 每轮恢复任务：通过 `watch` 通道发布快照，完成后把会话状态交回主循环。
 //!
-//! The process is single-instance. On Unix an advisory file lock protects the
-//! socket; failure to acquire it means another agent is already serving the UI.
+//! 整个程序是单实例的。Unix 上先用建议锁保护 socket；拿不到锁就说明已有
+//! 后台在服务 UI，新进程应立即退出，不能再打开第二份日志库或配置。
 
 mod integration;
 mod logging;
@@ -34,12 +34,17 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
-/// A command submitted by an IPC connection and the channel used for its reply.
+/// 一条来自 IPC 连接的命令，以及用于回传结果的 oneshot 通道。
+///
+/// `reply` 只发送一次；连接任务等待它并写回响应，主循环本身不直接持有 socket。
 struct Call {
     command: Command,
     reply: oneshot::Sender<Result<Value>>,
 }
-/// One recovery round, returning the engine so session memory survives the job.
+/// 一轮恢复任务。
+///
+/// 任务结束时把 `Recovery` 引擎一并返回，主循环即可保留 session、离线计数
+/// 和 PortalPool，不必为每轮重新建立连接池或丢失认证上下文。
 type Job = tokio::task::JoinHandle<(Recovery<platform::Platform>, Result<()>)>;
 
 fn main() {
@@ -57,13 +62,13 @@ fn main() {
     }
 }
 
-/// Process entry point after the runtime is created.
+/// 创建 Tokio 运行时之后的进程入口。
 ///
-/// Dispatch order matters:
-/// 1. `--version` and platform update helpers must work without an agent;
-/// 2. `--request`/`--status` are one-shot IPC clients, not servers;
-/// 3. an already-running agent handles `--background` by returning immediately;
-/// 4. only then does this process acquire the listener and become the agent.
+/// 参数分发顺序很重要：
+/// 1. `--version` 和 macOS 更新辅助模式必须在没有后台时也能工作；
+/// 2. `--request`/`--status` 是一次性 IPC 客户端，不能变成服务器；
+/// 3. `--background` 若发现已有后台，应立即返回，避免重复实例；
+/// 4. 只有以上都没有命中，当前进程才获取监听器并成为真正的后台。
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).is_some_and(|value| value == "--version") {
@@ -108,8 +113,8 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
-    // From here on this process is the single agent. Bind before loading the
-    // store so a second instance cannot mutate configuration before failing.
+    // 走到这里，当前进程就是唯一后台。先绑定监听器再加载存储，
+    // 这样第二个实例不可能在发现自己重复之前修改配置或日志。
     let listener = ipc::Listener::bind()?;
     let directory = data_dir()?;
     let store = Arc::new(Store::new(&directory, Box::new(SystemSecrets))?);
@@ -121,16 +126,16 @@ async fn run() -> Result<()> {
         .unwrap()
         .append("info", "agent", "NetMate 原生后台启动", Value::Null)?;
     let (calls, mut requests) = mpsc::channel::<Call>(16);
-    // `watch` holds only the newest snapshot. A slow UI is allowed to skip
-    // intermediate states instead of blocking the recovery task.
+    // `watch` 只保留最新快照。慢 UI 可以跳过中间状态，
+    // 恢复任务不会因为某个窗口没读完而阻塞。
     let (state, receiver) = watch::channel(Snapshot::default());
     let logs = logging::Sink::new(journal.clone(), state.clone());
     let mut last_notice_state = Snapshot::default();
     let mut notice_id = 0;
     let (events, mut changes) = mpsc::channel::<()>(1);
-    // Platform events are hints, not truth: the OS watcher may miss events or
-    // die. If it fails, mark monitoring degraded and retry the watcher every
-    // 15 seconds; the main loop tightens its fallback polling while degraded.
+    // 平台事件只是提示，不是事实：系统监听可能漏事件，也可能直接退出。
+    // 监听失败时标记 monitor_degraded，并每 15 秒重试；主循环在降级期间
+    // 会根据界面是否可见，收紧兜底轮询间隔。
     let event_task = {
         let platform = platform.clone();
         let events = events.clone();
@@ -149,9 +154,9 @@ async fn run() -> Result<()> {
             }
         })
     };
-    // IPC server: one task per connection, with eight concurrent permits.
-    // `subscribe` connections stay open and push snapshots; ordinary commands
-    // are forwarded to the main loop for serialized handling.
+    // IPC 服务：每个连接一个任务，最多同时保留 8 个许可。
+    // `subscribe` 长连接持续推送快照；普通命令转发给主循环串行处理，
+    // 避免多个窗口同时改配置时出现竞态。
     let server = {
         let calls = calls.clone();
         let receiver = receiver.clone();
@@ -251,17 +256,16 @@ async fn run() -> Result<()> {
         "update.pkg"
     });
 
-    // Main event loop. Only this task mutates the authoritative `config` and
-    // starts/stops recovery jobs; worker tasks report through channels.
+    // 主事件循环。只有这里能修改权威 `config` 和启停恢复任务；
+    // 扫描/日志/更新等工作线程只能通过通道回传结果，不能直接改状态。
     loop {
         tokio::select! {
              _=operations.join_next(),if !operations.is_empty()=>{},
              _=tokio::signal::ctrl_c()=>break,
              result=async{match &mut job{Some(handle)=>Some(handle.await),None=>std::future::pending().await}}=>{
               job=None;
-              // A platform event can arrive while a recovery task is running.
-              // Re-check immediately when the job ends so a network change is
-              // not hidden until the next heartbeat.
+              // 恢复任务运行期间可能收到系统网络事件。任务结束后立即再检查一次，
+              // 否则网络已经变化却要等到下一次心跳才被发现。
               if network_dirty{network_dirty=false;next_check=tokio::time::Instant::now()+Duration::from_millis(200);}
               if let Some(Ok((engine,result)))=result{session=engine.session;offline_streak=engine.offline_streak;let mut final_state=engine.state;if let Err(error)=result{final_state.phase="failed".into();final_state.message=netmate_core::journal::redact(&error.to_string());}
                if final_state.phase=="network-changed"{next_check=tokio::time::Instant::now()+Duration::from_millis(200);}
@@ -282,11 +286,11 @@ async fn run() -> Result<()> {
              },
              Some(_)=changes.recv()=>{
         #[cfg(target_os="linux")] {suspended=platform.suspended();}
-        // Suspend aborts the current round and parks the scheduler. On resume,
-        // the event task sends another change and normal checks resume.
+        // 休眠会取消当前恢复轮次并把调度器停到很远的未来；唤醒事件到达后，
+        // 事件任务会再发一次变更，主循环随即恢复正常检查。
         if suspended{if let Some(task)=job.take(){task.abort();}next_check=tokio::time::Instant::now()+Duration::from_secs(86400);state.send_modify(|s|{s.phase="suspended".into();s.sequence+=1;});continue;}
-        // If the network identity changed while a round was in flight, cancel
-        // that round before it can publish a result for the old network.
+        // 如果恢复轮次进行中网络身份已经变化，先取消该任务，
+        // 防止它把旧网络的门户结果发布到新网络上。
         if job.is_some() && !matches!(state.borrow().phase.as_str(),"connecting"|"awaiting-address")
             && let Ok(actual)=platform.snapshot().await && actual.key()!=state.borrow().network.key() {
                 if let Some(task)=job.take(){task.abort();}
@@ -298,9 +302,8 @@ async fn run() -> Result<()> {
               let snapshot=state.borrow().clone();let retry=snapshot.next_retry_at.is_some_and(|t|now()>=t);
               if job.is_none(){let trigger=if !started{Trigger::Startup}else if retry{Trigger::Retry}else{Trigger::Check};job=Some(start_job(platform.clone(),config.clone(),snapshot,(session.clone(),offline_streak,portals.clone()),trigger,state.clone(),logs.clone()));started=true;}
               let heartbeat=if config.settings.enable_heartbeat{config.settings.heartbeat_interval_seconds}else{86400};
-              // When the OS watcher is degraded, use a short fallback only while
-              // the UI is alive; otherwise a hidden background process should
-              // stay on the normal heartbeat to avoid wakeups.
+              // 系统监听降级时，只有界面可见才用 2 秒短轮询；没有窗口时
+              // 回到 15 秒，避免纯后台状态下的无谓唤醒。
               let fallback=if state.borrow().monitor_degraded{if ui.as_mut().is_some_and(|child|child.try_wait().ok().flatten().is_none()){2}else{15}}else{86400};
               let interval=heartbeat.min(fallback);
               next_check=tokio::time::Instant::now()+Duration::from_secs(interval);state.send_modify(|s|{s.next_heartbeat_at=if config.settings.enable_heartbeat{Some(now()+interval*1000)}else{None};});
@@ -310,9 +313,8 @@ async fn run() -> Result<()> {
               if config.settings.auto_update{let available=available.clone();operations.spawn(async move{if let Ok(release)=netmate_core::update::check().await{*available.lock().unwrap()=release;}});}
              },
              Some(call)=requests.recv()=>{
-              // Scan/log/update work is moved off the main loop. Each gate is a
-              // semaphore so a second concurrent request fails fast with a
-              // user-readable message instead of queueing forever.
+              // 扫描/日志/更新移出主循环。每类任务各有一个信号量闸门，
+              // 第二个并发请求会快速返回可读错误，而不是无限排队。
               if matches!(call.command,Command::Scan){
                if let Ok(permit)=scan_gate.clone().try_acquire_owned(){let platform=platform.clone();operations.spawn(async move{let _permit=permit;let result=platform.scan().await.and_then(|v|serde_json::to_value(v).map_err(Into::into));let _=call.reply.send(result);});}else{let _=call.reply.send(Err(anyhow::anyhow!("WiFi 正在扫描")));}continue;
               }
@@ -392,16 +394,16 @@ fn start_job(
 ) -> Job {
     tokio::spawn(async move {
         let mut engine = Recovery::new(platform, config, snapshot);
-        // Session memory is passed into the new task explicitly; the engine
-        // owns it for the duration of the round and returns it when done.
+        // 会话内存显式传入新任务；恢复引擎在本轮期间拥有它，
+        // 结束后连同引擎一起返回主循环。
         engine.session = memory.0;
         engine.offline_streak = memory.1;
         engine.portals = memory.2;
         let last_phase = std::sync::Mutex::new(String::new());
         let result = engine
             .run(trigger, |snapshot| {
-                // Log only phase transitions, not every poll. The UI receives the
-                // full snapshot through `watch`; the journal is for later audit.
+                // 只在阶段变化时写日志，不在每次轮询都写。界面通过 `watch`
+                // 拿完整快照；日志库用于事后审计和导出，不需要记录每一帧。
                 if *last_phase.lock().unwrap() != snapshot.phase {
                     logs.write(
                         if snapshot.phase == "failed" {
@@ -444,8 +446,8 @@ fn journal_request(
             Ok(json!(generation))
         }
         Command::ExportLogs { query, format } => {
-            // Keep only one export. A stale file from an earlier session may
-            // contain credentials the user expected to be gone.
+            // 导出目录只保留最近一次文件。旧导出可能包含用户以为已经清除的
+            // 敏感信息，不能无限堆积在磁盘上。
             let export = directory.join("exports");
             std::fs::create_dir_all(&export)?;
             for entry in std::fs::read_dir(&export)? {

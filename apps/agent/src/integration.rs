@@ -1,18 +1,16 @@
-//! Process and OS integration that cannot live in the UI crate.
+//! 无法放进 UI crate 的进程与操作系统集成。
 //!
-//! This module launches the platform UI, hands installers to the OS, and on
-//! macOS performs the privileged-looking swap in a short-lived helper process.
-//! Keeping it here means the UI never needs write access to its own bundle and
-//! the agent can stay alive while the window process restarts.
+//! 这里负责拉起平台界面、把安装包交给系统安装器，以及在 macOS 上用短生命周期
+//! 辅助进程替换 `.app`。放在后台进程中，UI 就不需要写自己的 bundle，
+//! 窗口重启期间后台也能继续存活。
 
 use anyhow::Result;
 use netmate_core::update::Release;
 use std::{path::Path, process::Stdio};
 
-/// Starts the sibling UI executable with no inherited stdin.
+/// 启动与后台同目录的 UI 可执行文件，并断开 stdin。
 ///
-/// The UI is intentionally a child of the agent only for lifecycle tracking;
-/// closing it must not terminate the agent.
+/// UI 只是后台的子进程，用于跟踪生命周期；关闭 UI 绝不能反向终止后台。
 pub fn open_ui() -> Result<tokio::process::Child> {
     let exe = std::env::current_exe()?;
     let ui = exe.with_file_name(if cfg!(windows) {
@@ -25,11 +23,10 @@ pub fn open_ui() -> Result<tokio::process::Child> {
         .spawn()?)
 }
 
-/// Hands a verified artifact to the platform installer.
+/// 把已经校验过的安装包交给平台安装器。
 ///
-/// Linux uses the system package manager through `pkexec`; Windows starts the
-/// NSIS installer; macOS re-executes this binary with `--apply-update` so the
-/// app bundle can be replaced after the current process exits.
+/// Linux 通过 `pkexec` 调用系统包管理器；Windows 启动 NSIS 安装程序；macOS
+/// 重新执行当前二进制并带 `--apply-update`，等当前进程退出后再替换 app bundle。
 pub fn install(path: &Path, release: &Release) -> Result<()> {
     let _ = release;
     #[cfg(target_os = "linux")]
@@ -62,12 +59,11 @@ pub fn install(path: &Path, release: &Release) -> Result<()> {
     Ok(())
 }
 #[cfg(target_os = "macos")]
-/// Replaces an installed `.app` after verifying both the signed archive and the
-/// extracted bundle.
+/// 校验签名压缩包和解压后的 bundle，然后替换已安装的 `.app`。
 ///
-/// The running application is asked to exit by the caller before this helper
-/// starts. The old bundle is renamed to a sibling backup and restored if the
-/// final rename fails. Only an app inside a `.app` bundle is supported.
+/// 调用方会先让主应用退出，再启动本辅助进程。旧 bundle 先重命名成同级备份，
+/// 最终 rename 失败时再恢复；只支持位于 `.app` bundle 内的安装形态，
+/// 避免误替换开发目录或其他可执行文件。
 pub fn apply_update(args: &[String]) -> Result<()> {
     let archive = std::path::PathBuf::from(
         args.get(2)

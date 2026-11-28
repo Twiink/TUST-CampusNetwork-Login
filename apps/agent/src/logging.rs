@@ -1,9 +1,8 @@
-//! Asynchronous log sink for recovery and platform messages.
+//! 恢复流程和平台消息使用的异步日志 Sink。
 //!
-//! The recovery task must never block on SQLite, so writes go through a bounded
-//! channel to one dedicated thread. The thread coalesces up to 64 records per
-//! transaction and records dropped messages as a warning instead of growing an
-//! unbounded queue.
+//! 恢复任务不能因为 SQLite 写入而阻塞，因此日志先进入有界通道，再由单独线程
+//! 批量落盘。写入线程每次最多合并 64 条记录到一个事务；队列满时丢弃新日志
+//! 并累计计数，随后写一条“省略 N 条”告警，而不是让队列无限增长。
 
 use netmate_core::{
     journal::{Journal, LogWrite},
@@ -16,15 +15,17 @@ use std::sync::{
     mpsc::{SyncSender, sync_channel},
 };
 
-/// Producer-side handle. `try_send` is intentional: a full queue drops the
-/// message and increments `dropped` rather than stalling network recovery.
+/// 生产者侧句柄。
+///
+/// 使用 `try_send` 是刻意设计：队列满时宁可丢弃日志并增加 `dropped`，
+/// 也不能让网络恢复流程卡在 logger 上。
 #[derive(Clone)]
 pub struct Sink {
     tx: SyncSender<(String, String)>,
     dropped: Arc<AtomicUsize>,
 }
 impl Sink {
-    /// Starts the background writer and returns a cloneable producer.
+    /// 启动后台写入线程，并返回可克隆的生产者句柄。
     pub fn new(journal: Arc<Mutex<Journal>>, state: tokio::sync::watch::Sender<Snapshot>) -> Self {
         let (tx, rx) = sync_channel::<(String, String)>(128);
         let dropped = Arc::new(AtomicUsize::new(0));
@@ -64,10 +65,10 @@ impl Sink {
         Self { tx, dropped }
     }
 
-    /// Writes one message, truncating on a UTF-8 boundary at 4 KiB.
+    /// 写入一条消息；超过 4 KiB 时在 UTF-8 字符边界截断。
     ///
-    /// Truncation before enqueueing bounds queue memory even when a platform
-    /// error contains a large payload.
+    /// 入队前截断可以限制队列内存上限；即使某个平台错误携带了巨大正文，
+    /// 也不会把 128 条队列槽位全部撑满。
     pub fn write(&self, level: &str, message: &str) {
         let mut message = message.to_string();
         if message.len() > 4096 {

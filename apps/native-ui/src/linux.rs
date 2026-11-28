@@ -1,14 +1,13 @@
-//! GTK4 implementation of the NetMate pages.
+//! NetMate 页面的 GTK4 实现。
 //!
-//! This file is the behavioural reference for the other native clients:
-//! - the sidebar contains the brand card, page navigation and theme switch;
-//! - the home page renders one account card, recovery progress and a metric strip;
-//! - settings edits a draft JSON document and saves it through the agent;
-//! - logs use cursor pages and a virtualized list model.
+//! 本文件是其他原生客户端的行为基准：
+//! - 侧栏包含品牌卡、页面导航和主题开关；
+//! - 首页展示账号卡、恢复进度和实时指标条；
+//! - 设置页编辑 JSON 草稿，再通过后台保存；
+//! - 日志页使用游标分页和虚拟化列表模型。
 //!
-//! Widgets are rebuilt only when the rendered page changes. Frequently changing
-//! labels (countdowns, signal values) are retained and patched in place, which
-//! avoids a full tree rebuild on every snapshot.
+//! 只有渲染页面变化时才重建控件树；倒计时、信号值等高频变化标签会被保留并
+//! 原地更新，避免每个心跳都重建整棵树造成闪烁和输入焦点丢失。
 
 use crate::client::{self, Event};
 use gtk::{cairo, gio, glib, prelude::*};
@@ -59,9 +58,10 @@ struct Ui {
     log_generation: u64,
     log_model: gtk::StringList,
 }
-/// Creates the GTK application, loads the CSS, subscribes to the agent and
-/// shows the first page. GTK's activate signal is also used to re-present an
-/// existing window, so launching the UI twice does not create two windows.
+/// 创建 GTK 应用、加载 CSS、订阅后台并显示第一页。
+///
+/// GTK 的 activate 信号也用于重新呈现已有窗口，因此用户重复启动界面时
+/// 不会创建第二个窗口。
 pub fn run() {
     let app = gtk::Application::builder()
         .application_id("com.netmate.native.ui")
@@ -1888,10 +1888,10 @@ fn restore_scroll(scroll: &gtk::ScrolledWindow, target: f64) {
         }
     });
 }
-/// Rebuilds the active page only when its identity changes.
+/// 仅在页面身份变化时重建当前页。
 ///
-/// Snapshot updates on the same page patch retained widgets; this function is
-/// the slower structural path used for navigation and config changes.
+/// 同一页面上的快照更新会原地修补控件；本函数是较慢的结构性路径，
+/// 只在导航切换或配置结构变化时调用。
 fn render(state: &Rc<RefCell<Ui>>) {
     let (body, page) = {
         let ui = state.borrow();
@@ -2056,9 +2056,9 @@ fn number_row(
         ));
     });
 }
-/// Settings is a draft editor: text and combo changes update `Ui.config`
-/// immediately, then a debounced `save_config` commits one revision. This
-/// keeps tab/typing state alive while the agent echoes the saved config back.
+/// 设置页是草稿编辑器：文本框和下拉框先改 `Ui.config`，600 ms 防抖后再用
+/// `save_config` 提交一个 revision。这样后台回显保存结果时，当前输入和焦点
+/// 不会被清空。
 fn settings_page(state: &Rc<RefCell<Ui>>, content: &gtk::Box) {
     let config = state.borrow().config.clone();
     if config.is_null() {
@@ -2945,7 +2945,7 @@ fn wifi_editor(state: &Rc<RefCell<Ui>>, old: Value) {
     });
     d.present();
 }
-/// App version, update controls and the license/legacy notes.
+/// 关于页：版本号、更新操作以及许可证/旧版说明。
 fn about_page(state: &Rc<RefCell<Ui>>, content: &gtk::Box) {
     // Prototype layout: a version card beside the name, then features | update and project info.
     let hero = row(content, 36);
@@ -3158,8 +3158,10 @@ fn reload_logs(state: &Rc<RefCell<Ui>>) {
     };
     send(state, Command::Logs(q));
 }
-/// Cursor-paginated log view. The visible list is rebuilt when filters or the
-/// generation change; loading more rows only appends to the existing model.
+/// 游标分页的日志视图。
+///
+/// 筛选条件或 generation 变化时重建可见列表；加载下一页只向现有模型追加，
+/// 不重新请求已经看过的记录。
 fn logs_page(state: &Rc<RefCell<Ui>>, body: &gtk::Box) {
     let heading = page_title(body, "运行日志");
     heading.set_spacing(14);

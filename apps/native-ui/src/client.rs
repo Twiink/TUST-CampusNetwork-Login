@@ -1,9 +1,8 @@
-//! UI-side IPC client and background subscription.
+//! UI 侧 IPC 客户端与后台状态订阅。
 //!
-//! The UI keeps exactly one shared subscription. A command is sent on a
-//! separate short-lived connection, so a long-running log export cannot block
-//! state updates. If the agent is missing, the client starts the sibling
-//! `netmate-agent` binary and waits briefly for its socket/pipe.
+//! 整个界面只保留一条共享订阅。普通命令使用独立的短连接，因此导出大量日志
+//! 不会阻塞状态推送。若 socket/pipe 连接失败，客户端会启动同目录的
+//! `netmate-agent --background`，并短暂等待其开始监听。
 
 use netmate_core::{ipc, protocol::*};
 use serde_json::Value;
@@ -40,9 +39,10 @@ pub fn report(message: String) {
     }
 }
 
-/// Starts the UI-side IPC worker and returns a command sender plus an event
-/// receiver. The worker owns a current-thread Tokio runtime; UI code remains
-/// synchronous and never blocks on IPC directly.
+/// 启动 UI 侧 IPC 工作线程，返回命令发送端和事件接收端。
+///
+/// 工作线程内部拥有 current-thread Tokio runtime；界面代码保持同步，
+/// 只通过 channel 收发事件，不会在绘制线程上直接等待网络或后台响应。
 pub fn start() -> (
     async_channel::Sender<Command>,
     async_channel::Receiver<Event>,
@@ -75,12 +75,11 @@ pub fn start() -> (
                 }
             }
             let push = events.clone();
-            // Subscription loop: reconnect after an agent restart, and re-read
-            // the config once because the restarted agent may have a newer
-            // revision than the UI's cached copy.
+            // 订阅循环：后台重启后自动重连；重连成功时再读一次配置，
+            // 因为新后台可能持有比界面缓存更新的 revision。
             let subscription = tokio::spawn(async move {
-                // One message per outage; the config is re-read once the agent is back,
-                // because a restarted agent may hold a newer revision.
+                // lost 保证一次断线只触发一次配置回读；否则重连期间的每个快照
+                // 都可能重复请求配置，放大 IPC 压力。
                 let mut lost = false;
                 loop {
                     let result = async {
@@ -89,7 +88,8 @@ pub fn start() -> (
                         loop {
                             let r: Response = ipc::read_frame(&mut stream).await?;
                             if let Some(v) = r.result {
-                                // Waiting keeps the newest snapshot; the agent bounds a slow reader.
+                                // 这里是等待发送而不是丢弃：界面稍慢时保留最新快照；
+                                // 后台同时对订阅者做背压限制，避免慢界面无限占用内存。
                                 if push.send(Event::State(v)).await.is_err() {
                                     return Ok::<(), anyhow::Error>(());
                                 }
@@ -117,9 +117,8 @@ pub fn start() -> (
                 }
             });
             let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-            // Commands are independent short-lived requests. The permit gate
-            // prevents a burst of clicks from creating unbounded connections;
-            // an over-limit command is reported instead of silently dropped.
+            // 普通命令是独立的短请求。许可闸门限制同时连接数，避免连续点击
+            // 创建无上限连接；超过并发上限时返回错误，而不是静默丢弃。
             let mut jobs = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {

@@ -1,14 +1,12 @@
 #![cfg(target_os = "windows")]
-//! Windows WiFi and IP snapshots.
+//! Windows WiFi 与 IP 快照。
 //!
-//! Uses Native WiFi (`WlanOpenHandle` + `WlanEnumInterfaces` +
-//! `WlanQueryInterface`) and `GetAdaptersAddresses`, never `netsh`. Event-driven
-//! updates come from `WlanRegisterNotification`, so the agent does not need a
-//! three-second polling loop.
+//! 使用 Native WiFi（`WlanOpenHandle` + `WlanEnumInterfaces` +
+//! `WlanQueryInterface`）和 `GetAdaptersAddresses`，不调用 `netsh`。
+//! 事件由 `WlanRegisterNotification` 推送，后台因此不需要三秒一次的轮询。
 //!
-//! Native WiFi returns variable-length arrays; the parser indexes them through
-//! raw pointers rather than Rust array bounds, because a machine with more than
-//! one adapter would otherwise panic on the first entry.
+//! Native WiFi 返回变长数组，解析时按原始指针和数量遍历，而不是依赖 Rust 的
+//! 数组边界；否则多网卡机器会在读取第二个适配器时越界或恐慌。
 use crate::{Error, NativeNetworkInfo, NativeWifiInfo, NetworkCallback, Result, Status};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -153,8 +151,9 @@ pub fn current_wifi() -> Option<NativeWifiInfo> {
     if result == 0 {
         unsafe {
             let list = &*interface_list;
-            // Windows returns a variable-length array; indexing its [T; 1] binding
-            // would panic on the second wireless adapter.
+            // Native WiFi 返回的是变长数组，结构体里的 `[T; 1]` 只是 C 布局占位。
+            // 必须按 `dwNumberOfItems` 构造切片；直接索引该字段会在机器存在
+            // 第二个无线网卡时越界并触发 panic。
             let interfaces = std::slice::from_raw_parts(
                 list.InterfaceInfo.as_ptr(),
                 list.dwNumberOfItems as usize,

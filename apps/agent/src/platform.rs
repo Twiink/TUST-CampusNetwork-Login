@@ -1,8 +1,8 @@
-//! Compile-time platform adapter selection.
+//! 编译期平台适配器选择。
 //!
-//! The rest of the agent talks only to `Platform` and `native_snapshot`. This
-//! module chooses the implementation for the target OS, or the controlled
-//! fixture when the `test-driver` feature is enabled.
+//! 代理其他模块只依赖 `Platform` 和 `native_snapshot`。本模块根据目标系统
+//! 选择 Linux/Windows/macOS 实现；启用 `test-driver` 时则换成可控测试夹具，
+//! 让 UI 自动化不触碰真实无线硬件。
 
 use anyhow::Result;
 use netmate_core::{
@@ -23,8 +23,10 @@ mod imp;
 mod imp;
 pub use imp::Platform;
 
-/// Converts the platform crate's optional DTOs into the core `Network` shape.
-/// A missing IPv4 is normal during association and is not treated as an error.
+/// 把平台 crate 的可选 DTO 转成核心 `Network` 结构。
+///
+/// 关联过程中暂时没有 IPv4 是正常现象，这里保留空值，由恢复状态机决定等待，
+/// 不能在这里直接报错。
 #[cfg(not(feature = "test-driver"))]
 pub fn native_snapshot() -> Network {
     let wifi = netmate_platform::current_wifi();
@@ -43,7 +45,7 @@ pub fn native_snapshot() -> Network {
     }
 }
 
-/// Maps a WiFi frequency in MHz to a conventional channel number.
+/// 把 MHz 频率换算成常用信道号；未知频段返回 0。
 #[cfg(all(target_os = "linux", not(feature = "test-driver")))]
 pub fn channel(f: i32) -> i32 {
     match f {
@@ -56,8 +58,10 @@ pub fn channel(f: i32) -> i32 {
     }
 }
 
-/// Starts a tray implementation on platforms that have one. macOS is handled by
-/// the Swift menu-bar host and therefore returns a never-completing task here.
+/// 在支持托盘的平台启动托盘实现。
+///
+/// macOS 的菜单栏由 Swift 的 `netmate-host` 负责，因此这里返回一个永不完成
+/// 的任务，保持调用方接口一致但不重复创建托盘。
 #[cfg(not(target_os = "linux"))]
 pub fn start_tray(
     calls: tokio::sync::mpsc::Sender<crate::Call>,

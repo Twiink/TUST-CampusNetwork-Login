@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Create and verify the signed native update index.
+"""生成并校验原生客户端的签名更新索引。
 
-The index is a JSON array of `Release` objects. Each signature covers exactly
-version/platform/arch/url/length/sha256, matching `netmate_core::update`.
-The private key is read from `NETMATE_UPDATE_PRIVATE_KEY`; it is never written
-to disk or embedded in an artifact. The public key must match the one compiled
-into the application, otherwise the release fails before publication.
+输出 `native-updates.json` 是 `Release` 对象数组。每条记录的签名严格覆盖
+version/platform/arch/url/length/sha256 六个字段，顺序和分隔方式必须与
+`netmate_core::update::Release::signed_message` 完全一致，否则客户端验签失败。
+
+私钥只从 `NETMATE_UPDATE_PRIVATE_KEY` 环境变量读取，绝不写入磁盘或打进安装包；
+脚本还会把由私钥推导出的公钥与 `NETMATE_UPDATE_PUBLIC_KEY` 比较，确认它正是
+编译进客户端的公钥。只要两者不一致、资产缺失、文件超限或 HTTPS 校验失败，
+脚本就在发布前报错，避免生成一份所有客户端都无法验证的索引。
 """
 import argparse
 import base64
@@ -20,7 +23,8 @@ from cryptography.hazmat.primitives import serialization
 
 
 def message(release):
-    # Keep this field order identical to Release::signed_message in Rust.
+    # 字段顺序属于签名协议的一部分，必须与 Rust 的 Release::signed_message 一致；
+    # 调整顺序会改变规范字节串，使历史版本和当前私钥生成的签名全部失配。
     return '\n'.join(str(release[key]) for key in ('version','platform','arch','url','length','sha256')).encode()
 
 def main():

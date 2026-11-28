@@ -1,13 +1,12 @@
-//! Linux WiFi and IP snapshots.
+//! Linux WiFi 与 IP 快照。
 //!
-//! This module talks to nl80211 directly instead of spawning `iw`, `nmcli` or
-//! `ip`. Constants come from the stable kernel UAPI; keeping them here avoids a
-//! bindgen build dependency and makes the parser available on minimal systems.
+//! 直接与 nl80211 通信，不启动 `iw`、`nmcli` 或 `ip` 子进程。常量取自稳定的
+//! 内核 UAPI，集中放在这里既避免 bindgen 构建依赖，也保证最小系统上没有这些
+//! 命令行工具时仍能读取网络状态。
 //!
-//! The netlink reader is deliberately defensive: multicast dumps can end without
-//! `NLMSG_DONE`, a truncated trailing message is ignored, and unknown security
-//! suites do not get downgraded to WPA2. [`watch_network`] joins the `mlme`
-//! multicast group and debounces bursts into one callback.
+//! netlink 解析刻意保守：组播 dump 可能没有 `NLMSG_DONE`，末尾截断消息会被
+//! 丢弃，未知安全套件不会被降级成 WPA2。`watch_network` 加入 `mlme` 组播组，
+//! 并把短时间内的多条事件去抖成一次回调。
 use crate::{Error, NativeNetworkInfo, NativeWifiInfo, NetworkCallback, Result, Status};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -424,7 +423,8 @@ fn parse_security_from_ies(ies: &[u8]) -> Option<String> {
         let len = ies[off + 1] as usize;
         let body = ies.get(off + 2..off + 2 + len)?;
         if typ == 48 {
-            // Do not downgrade an unknown or truncated RSN suite to WPA2.
+            // RSN 信息可能被截断或包含客户端不认识的套件；此时返回 `None`，
+            // 不能退化成 WPA2，否则会把未知加密方式误报成更弱的安全类型。
             return rsn_security(body).map(str::to_owned);
         } else if typ == 221 && body.starts_with(b"\x00\x50\xf2\x01\x01\x00") {
             legacy_wpa = true;
@@ -517,7 +517,9 @@ fn read_interfaces(preferred_ifindex: Option<u32>) -> Option<InterfaceData> {
     let mut mask = None;
     let mut selected_ifindex = preferred_ifindex;
     let mut cursor = list.ptr;
-    // Choose one interface before reading its IPv4/IPv6/MAC; getifaddrs order is arbitrary.
+    // `getifaddrs` 的返回顺序没有保证，同一条目也可能分散在多个地址族中。
+    // 因此先选定一个非回环 IPv4 接口，再只读取该接口的 IPv6/MAC，避免把
+    // 不同网卡的数据拼成一个虚假的网络快照。
     while selected_ifindex.is_none() && !cursor.is_null() {
         let entry = unsafe { &*cursor };
         cursor = entry.next;

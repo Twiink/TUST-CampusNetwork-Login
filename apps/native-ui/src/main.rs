@@ -1,12 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-//! Native UI entry point for Windows and Linux.
+//! Windows 与 Linux 的原生界面入口。
 //!
-//! This crate renders the same page structure as the original React desktop
-//! app, but with native controls only. It never reads credentials or network
-//! state directly: all data comes from `netmate-agent` through `client`.
+//! 本 crate 用系统原生控件还原原 React 桌面端的页面结构。界面不直接读取凭据
+//! 或网络状态，所有数据都通过 `client` 从 `netmate-agent` 获取。
 //!
-//! Linux defaults to the Cairo renderer before GTK starts. The UI is a normal
-//! GUI process; closing it does not stop the agent or a recovery round.
+//! Linux 在 GTK 启动前默认选择 Cairo 渲染器，避免在无 GPU 或远程环境下加载
+//! 整套 GL 驱动。UI 是普通 GUI 进程，关闭它不会停止后台或正在进行的恢复轮次。
 
 mod client;
 #[cfg(target_os = "linux")]

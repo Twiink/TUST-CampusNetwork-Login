@@ -1,14 +1,12 @@
 #![cfg(target_os = "macos")]
-//! macOS CoreWLAN snapshots and association.
+//! macOS CoreWLAN 快照与关联。
 //!
-//! CoreWLAN is used through Objective-C bindings so the Rust agent can read the
-//! same interface data as the Swift menu host. Event delegates live in
-//! `apps/macos/Sources/NetMateHost`; this module exposes the synchronous queries
-//! and the association call used by the recovery engine.
+//! 通过 Objective-C 绑定使用 CoreWLAN，让 Rust 后台读取到与 Swift 菜单栏宿主
+//! 相同的接口数据。事件代理位于 `apps/macos/Sources/NetMateHost`；本模块只暴露
+//! 同步查询和恢复引擎调用的关联函数。
 //!
-//! SSID access requires Location Services authorization on modern macOS. The
-//! `scan_wifi` error message intentionally points users at that permission
-//! instead of reporting a generic failure.
+//! 新版 macOS 读取 SSID 需要定位服务授权。`scan_wifi` 的错误信息会明确提示
+//! 检查该权限，而不是返回难以排查的通用失败。
 use crate::{Error, NativeNetworkInfo, NativeWifiInfo, Result};
 use objc2::msg_send;
 use objc2::runtime::AnyObject;

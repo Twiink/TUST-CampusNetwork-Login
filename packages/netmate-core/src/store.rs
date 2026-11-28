@@ -1,10 +1,12 @@
-//! Configuration persistence and OS credential storage.
+//! 配置持久化与操作系统凭据存储。
 //!
-//! Passwords never enter `config-v1.json`. The JSON stores `keyring:<key>`
-//! references; [`Secrets`] resolves them through the platform credential store.
-//! Writes are transactional across both systems: newly written secrets are
-//! removed again if the atomic configuration rename fails, and old secrets are
-//! deleted only after the new file has been committed.
+//! 密码永远不会进入 `config-v1.json`。JSON 中只保存 `keyring:<key>` 形式的
+//! 引用，真正内容由 [`Secrets`] 从 Windows Credential Manager、macOS Keychain
+//! 或 Linux Secret Service 读取。
+//!
+//! 两个存储系统的写入顺序是事务性的：先写新凭据，再原子替换配置；如果替换
+//! 失败，会删除刚写入的新凭据回滚；只有配置文件提交成功后，才删除旧版本中
+//! 已经不再引用的凭据。这样即使进程崩溃，也不会出现“配置引用了不存在的密码”。
 
 use crate::model::Config;
 use anyhow::{Context, Result, bail};
@@ -13,15 +15,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Minimal credential-store abstraction so tests can use an in-memory map.
+/// 凭据存储的最小抽象。
+///
+/// 生产环境使用系统钥匙串，测试使用内存 Map；接口只暴露按键读写和删除，
+/// 避免上层代码依赖具体平台 API。
 pub trait Secrets: Send + Sync {
     fn get(&self, key: &str) -> Result<String>;
     fn set(&self, key: &str, value: &str) -> Result<()>;
     fn delete(&self, key: &str) -> Result<()>;
 }
 
-/// Production implementation backed by the OS keyring (Windows Credential
-/// Manager, macOS Keychain and Secret Service on Linux).
+/// 生产实现：Windows Credential Manager、macOS Keychain 和 Linux Secret Service。
+///
+/// 服务名固定为 `com.netmate.native`，键名包含对象类型、ID 和配置版本，
+/// 因而旧版本凭据可以在新配置提交后安全清理，不会误删新密码。
 pub struct SystemSecrets;
 impl Secrets for SystemSecrets {
     fn get(&self, k: &str) -> Result<String> {
@@ -40,7 +47,7 @@ impl Secrets for SystemSecrets {
     }
 }
 
-/// Owns the on-disk configuration and its credential references.
+/// 配置文件的唯一写入口，同时持有凭据解析器。
 pub struct Store {
     path: PathBuf,
     secrets: Box<dyn Secrets>,
@@ -59,8 +66,8 @@ impl Store {
         }
         let mut config: Config = serde_json::from_slice(&std::fs::read(&self.path)?)
             .context("配置损坏，原文件已保留")?;
-        // Resolve references before validation so validation sees real values
-        // and can enforce length limits on the actual credential.
+        // 先解析引用再校验，这样长度限制检查的是真实密码，而不是 keyring 键名。
+        // 任何无法解析的引用都会直接报错，避免把“空密码”当成用户配置。
         for a in &mut config.accounts {
             a.password = self.resolve(&a.password)?;
         }
@@ -80,17 +87,19 @@ impl Store {
         }
     }
 
-    /// Persists a complete configuration after the caller has applied an edit
-    /// from [`crate::model::Config::edit`] (which enforces the revision check).
+    /// 保存一份完整配置。
     ///
-    /// Ordering matters:
-    /// 1. validate the candidate;
-    /// 2. write new credentials under revision-scoped keys;
-    /// 3. atomically replace the JSON file;
-    /// 4. delete credentials from the previous revision that are no longer used.
+    /// 调用方必须已经通过 [`crate::model::Config::edit`] 应用编辑并完成版本号
+    /// 校验；本函数只负责持久化，不会再次比较 `revision`。
     ///
-    /// If step 3 fails, step 2 is rolled back. A crash after step 3 can leave an
-    /// orphaned credential, but never a config that references a missing one.
+    /// 顺序至关重要：
+    /// 1. 校验候选配置；
+    /// 2. 以 `类型:ID:revision` 为键写入新密码；
+    /// 3. 原子替换 JSON 文件；
+    /// 4. 删除旧版本中不再被引用的凭据。
+    ///
+    /// 第 3 步失败时会回滚第 2 步。若进程在第 3 步之后崩溃，最多留下一个
+    /// 没人引用的孤儿凭据，但绝不会出现配置指向缺失凭据的情况。
     pub fn save(&self, config: &Config) -> Result<()> {
         config.validate()?;
         let old = self
@@ -145,8 +154,11 @@ impl Store {
     }
 }
 
-/// Returns the per-user data directory, honouring `NETMATE_DATA_DIR` for tests
-/// and measurements.
+/// 返回当前用户的数据目录。
+///
+/// 测试、冒烟和性能测量可用 `NETMATE_DATA_DIR` 指向隔离目录，避免污染真实
+/// 配置。其他平台分别遵循 `LOCALAPPDATA`、`Application Support` 和
+/// `XDG_DATA_HOME` 的惯例。
 pub fn data_dir() -> Result<PathBuf> {
     if let Some(value) = std::env::var_os("NETMATE_DATA_DIR") {
         return Ok(PathBuf::from(value));
@@ -167,7 +179,7 @@ pub fn data_dir() -> Result<PathBuf> {
     base.ok_or_else(|| anyhow::anyhow!("无法确定用户数据目录"))
 }
 
-/// Creates a directory readable only by the current user on Unix.
+/// 创建数据目录；在 Unix 上把权限收紧为 `0700`，只有当前用户可进入。
 pub fn private_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -178,11 +190,11 @@ pub fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes a file through a synced temporary file and one rename.
+/// 通过“写临时文件 + `sync_all` + 单次 rename”原子写入文件。
 ///
-/// `sync_all` happens before the rename so a crash cannot leave a truncated
-/// configuration in place. On Windows, `rename` uses the replacement semantics
-/// of the platform and keeps the old path valid until the new file is ready.
+/// 先持久化临时文件再 rename，保证崩溃时旧文件仍然完整，不会出现半截配置。
+/// Unix 上临时文件权限为 `0600`；Windows 的 `rename` 使用平台的替换语义，
+/// 在新文件就绪前旧路径始终有效。
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = path.with_extension("tmp");
     let mut options = std::fs::OpenOptions::new();
@@ -196,7 +208,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    // Keep the old path visible until the new file is committed in one operation.
+    // 单次 rename 完成提交；在此之前旧路径始终可见、可读。
     std::fs::rename(&temp, path)?;
     Ok(())
 }

@@ -1,19 +1,18 @@
-//! Serializable configuration and runtime state.
+//! 可序列化的配置模型与运行时状态。
 //!
-//! Two representations intentionally exist:
-//! - persisted [`Config`], where credential fields contain keyring references;
-//! - public JSON from [`Config::public`], where credential fields are removed.
+//! 同一个配置存在两种刻意的表示：
+//! - 落盘的 [`Config`]：密码字段只保存 `keyring:<key>` 引用；
+//! - 对 UI 暴露的 [`Config::public`]：密码字段被完全移除，只保留 `hasPassword`。
 //!
-//! [`Network::key`] is the identity used to invalidate authentication when the
-//! SSID, BSSID, security type or IPv4 address changes. Do not replace it with
-//! SSID alone: two access points with the same name can belong to different
-//! networks or require different portal sessions.
+//! [`Network::key`] 是网络身份，由 SSID、BSSID、安全类型和 IPv4 共同组成。
+//! 只要其中一项变化，之前保存的认证状态和 PortalPool 就必须失效。不能只比较
+//! SSID：同名 AP 可能属于不同网络，或者需要不同的门户会话。
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Milliseconds since the Unix epoch, with a zero fallback for a backwards clock.
+/// 当前 Unix 毫秒时间戳。系统时间回拨或不可用时退回 0，避免 `unwrap` 崩溃。
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -21,20 +20,24 @@ pub fn now() -> u64 {
         .as_millis() as u64
 }
 
-/// A portal account. `server_url` is the portal origin, not the full login URL.
+/// 一个校园门户账号。
+///
+/// `server_url` 只保存门户源地址（例如 `http://10.10.102.50:801`），不能是
+/// 带用户名、密码、查询参数或 fragment 的完整登录 URL；这些限制由
+/// [`Config::validate`] 统一检查。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Account {
-    /// Stable identifier referenced by WiFi rules and the current account.
+    /// 稳定 ID，被 WiFi 规则和“当前账号”引用；修改 ID 会断开关联关系。
     pub id: String,
-    /// Display label; may be empty.
+    /// 展示名称，可以为空；实际认证使用的是 `username`。
     pub name: String,
-    /// Portal username before the ISP suffix is appended.
+    /// 门户登录名。运营商后缀（如 `@cmcc`）在构造登录 URL 时才追加。
     pub username: String,
     pub password: String,
-    /// One of campus/cmcc/cucc/ctcc.
+    /// 运营商：`campus`、`cmcc`、`cucc` 或 `ctcc`。
     pub isp: String,
-    /// Portal origin, e.g. `http://10.10.102.50:801`.
+    /// 门户源地址，例如 `http://10.10.102.50:801`。
     pub server_url: String,
 }
 
@@ -51,77 +54,78 @@ impl Default for Account {
     }
 }
 
-/// A WiFi matching rule.
+/// 一条 WiFi 匹配规则。
 ///
-/// `priority` is user-facing (1 is best, 99 is worst). `security` and `bssid`
-/// are optional refinements; when present they make the rule more specific than
-/// a same-SSID rule and win during candidate selection.
+/// `priority` 是用户可见的顺序：1 最优，99 最差。`security` 和 `bssid` 是
+/// 可选的精确条件；填写后会比只有 SSID 的规则更具体，并在同一 SSID 的候选
+/// 规则中优先命中。
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WifiRule {
-    /// Stable identifier used by manual connect and UI drafts.
+    /// 稳定 ID，用于手动连接、编辑引用和界面草稿。
     pub id: String,
-    /// SSID; required.
+    /// WiFi 名称，必填，最长 32 字节。
     pub ssid: String,
     pub password: String,
-    /// Optional normalized security requirement.
+    /// 可选的安全类型条件；比较前会先做规范化。
     pub security: Option<String>,
-    /// Optional BSSID requirement.
+    /// 可选的 AP MAC 条件；同名 WiFi 分布在多个 AP 时用它区分。
     pub bssid: Option<String>,
-    /// User-facing order, 1 (best) through 99 (worst).
+    /// 用户可见的优先级：1 最优，99 最差，0 非法。
     pub priority: u8,
-    /// Whether recovery may select this rule automatically.
+    /// 是否允许恢复流程自动选择这条规则。
     pub auto_connect: bool,
-    /// Whether a successful association also needs portal login.
+    /// 关联成功后是否还需要登录校园门户。
     pub requires_auth: bool,
-    /// Accounts tried in this exact order; empty means current account.
+    /// 按用户排列顺序尝试的关联账号；为空时回退到当前账号。
     pub linked_account_ids: Vec<String>,
 }
 
-/// User-controlled runtime policy. Durations are stored in seconds to keep the
-/// JSON stable across platforms and older clients.
+/// 用户可调整的运行时策略。
+///
+/// 时间统一以秒或分钟存储，而不是 `Duration` 或平台时间类型，保证 JSON 在
+/// 四端和旧客户端之间稳定兼容；真正需要绝对时间时再换算成 Unix 毫秒。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    /// Register the background agent at login/boot.
+    /// 登录/开机时注册并启动后台代理。
     pub auto_launch: bool,
-    /// Enables the periodic connectivity check; disabling it leaves recovery
-    /// to platform events and manual actions.
+    /// 是否启用周期性互联网探测。关闭后仍可由系统网络事件、手动重试和
+    /// WorkManager 兜底触发恢复，但不会按心跳定时检查。
     pub enable_heartbeat: bool,
-    /// Heartbeat period in seconds (validated to 5..=300).
+    /// 心跳周期（秒），合法范围 5..=300。
     pub heartbeat_interval_seconds: u64,
-    /// Consecutive failed probes required before automatic recovery starts.
+    /// 连续多少次探测失败后才启动自动恢复，避免一次 DNS 抖动就切换 WiFi。
     pub heartbeat_failure_threshold: u32,
-    /// Allows automatic WiFi switching/reconnection at runtime.
+    /// 是否允许运行期间自动切换/重连 WiFi。
     pub auto_reconnect: bool,
-    /// Set by “logout and pause”; manual login clears it.
+    /// “注销并暂停认证”会置为 true；用户手动登录时清除。
     pub auto_auth_paused: bool,
-    /// Attempts per candidate WiFi in one recovery round.
+    /// 一轮恢复中，每个候选 WiFi 的最大尝试次数。
     pub wifi_reconnect_retries: u32,
-    /// Delay before the next automatic round after all candidates fail.
+    /// 所有候选失败后，自动恢复进入冷却期的分钟数；实际最少 5 秒。
     pub wifi_reconnect_cooldown_minutes: u64,
-    /// Allows selecting a non-current WiFi during startup.
+    /// 启动时是否允许选择当前未连接的 WiFi。
     pub startup_auto_connect: bool,
-    /// Keeps a working current WiFi instead of switching to a higher-priority
-    /// alternative at startup.
+    /// 启动时保留可用中的当前 WiFi，不为了更高优先级规则而主动切换。
     pub keep_current_connection: bool,
-    /// Checks the signed update index in the background.
+    /// 是否在后台定期检查签名更新索引。
     pub auto_update: bool,
-    /// Per-event notification toggles.
+    /// 按事件类型分别控制通知。
     pub notification_settings: NotificationSettings,
 }
 
-/// Per-event notification switches; defaults are intentionally all enabled.
+/// 按事件类型划分的通知开关；默认全部开启，避免用户错过断网和恢复失败。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotificationSettings {
-    /// WiFi association was lost.
+    /// WiFi 关联断开时通知。
     pub wifi_disconnected: bool,
-    /// A recovery round reached the online state.
+    /// 恢复轮次重新达到在线状态时通知。
     pub reconnect_success: bool,
-    /// All candidates failed and a cooldown began.
+    /// 所有候选都失败并进入冷却期时通知。
     pub reconnect_failed: bool,
-    /// A previously authenticated network was recovered.
+    /// 之前认证过的网络重新恢复时通知。
     pub auth_recovered: bool,
 }
 
@@ -155,11 +159,11 @@ impl Default for Settings {
     }
 }
 
-/// Persisted configuration.
+/// 落盘的完整配置。
 ///
-/// `revision` implements optimistic concurrency: every edit must carry the
-/// revision it was based on, and the store increments it. An edit built from a
-/// stale revision is rejected rather than silently overwriting another window.
+/// `revision` 实现乐观并发控制：每次编辑必须携带所基于的版本号，保存成功后
+/// 版本号加一。若另一个窗口已经保存过，基于旧版本构造的编辑会被拒绝，
+/// 而不是静默覆盖他人的修改。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
@@ -185,12 +189,11 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Validates limits and cross-references before anything reaches disk.
+    /// 在写入磁盘前校验数量上限、字段长度和交叉引用。
     ///
-    /// This is deliberately stricter than `serde` defaults: unknown ISP values,
-    /// credentials embedded in URLs, duplicate IDs and dangling account links
-    /// are all rejected here, which keeps the recovery engine free of defensive
-    /// checks later.
+    /// 这里故意比 `serde` 默认反序列化更严格：未知运营商、URL 内嵌凭据、
+    /// 重复 ID、悬空的账号关联和非法心跳范围都会在这里被拒绝。把约束集中
+    /// 在入口处，恢复状态机就不必在每条路径上重复做防御性判断。
     pub fn validate(&self) -> Result<()> {
         if self.schema != 1 || self.accounts.len() > 100 || self.wifi_rules.len() > 100 {
             bail!("配置版本或数量无效")
@@ -253,10 +256,10 @@ impl Config {
         Ok(())
     }
 
-    /// Returns a JSON view safe to send to a UI.
+    /// 生成可以安全发送给 UI 的 JSON 视图。
     ///
-    /// Credential fields are removed and replaced by `hasPassword`, so a renderer
-    /// can show “keep existing credential” without ever receiving the secret.
+    /// 密码字段被移除，替换为布尔值 `hasPassword`。界面因此可以显示
+    /// “保留原密码”，但任何渲染层都拿不到真实密码。
     pub fn public(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).expect("config serializes");
         for field in ["accounts", "wifiRules"] {
@@ -269,11 +272,11 @@ impl Config {
         value
     }
 
-    /// Applies a UI edit using explicit credential operations.
+    /// 应用界面提交的编辑，并显式处理密码操作。
     ///
-    /// `passwordEdit.action` is `keep`, `replace` or `clear`. A missing action
-    /// is treated as keep for compatibility, but an unknown action is rejected
-    /// instead of falling back to an empty credential.
+    /// `passwordEdit.action` 只能是 `keep`、`replace` 或 `clear`。为兼容旧
+    /// 界面，缺少该字段时按 `keep` 处理；但未知动作必须报错，不能悄悄按空
+    /// 密码处理，否则一次升级就可能清掉用户凭据。
     pub fn edit(&self, mut value: serde_json::Value) -> Result<Self> {
         for field in ["accounts", "wifiRules"] {
             let entries = value[field]
@@ -317,46 +320,50 @@ impl Config {
     }
 }
 
-/// A point-in-time OS network snapshot.
+/// 某一时刻从操作系统读取到的网络状态。
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Network {
-    /// False when the OS radio or NetworkManager reports WiFi disabled.
+    /// 系统无线开关或 NetworkManager 报告 WiFi 已关闭时为 false。
     pub enabled: bool,
-    /// Associated SSID; absent while disconnected or without permission.
+    /// 当前关联的 SSID；未连接或权限不足时为空。
     pub ssid: Option<String>,
-    /// Access-point MAC, used to distinguish same-name networks.
+    /// 接入点 MAC，用来区分同名但不同 AP 的网络。
     pub bssid: Option<String>,
-    /// Raw OS security label, normalized by [`security`] before comparison.
+    /// 操作系统返回的原始安全类型，比较前由 [`security`] 归一化。
     pub security: Option<String>,
-    /// IPv4 address assigned to the WiFi interface.
+    /// WiFi 接口获得的 IPv4 地址；未完成 DHCP 时为空。
     pub ipv4: Option<String>,
-    /// IPv6 address, when the platform exposes one.
+    /// WiFi 接口的 IPv6 地址；平台未提供时为空。
     pub ipv6: Option<String>,
-    /// Signal strength in dBm.
+    /// 信号强度，单位 dBm。
     pub rssi: Option<i32>,
-    /// Center frequency in MHz.
+    /// 中心频率，单位 MHz。
     pub frequency: Option<i32>,
-    /// Channel number derived from the frequency.
+    /// 由频率换算出的信道号。
     pub channel: Option<i32>,
-    /// Current link speed in Mbps.
+    /// 当前协商速率，单位 Mbps。
     pub link_speed: Option<i32>,
 }
 
 impl Network {
-    /// Stable identity for one association. Used to cancel in-flight portal
-    /// work when the device roams to another BSSID or receives a new address.
+    /// 一次关联的稳定身份。
+    ///
+    /// 设备漫游到另一个 BSSID、切换安全类型或重新获取 IPv4 后，该 key 会变化；
+    /// 恢复流程据此取消旧门户请求，避免把旧网络的结果写到新网络上。
     pub fn key(&self) -> String {
         serde_json::to_string(&(&self.ssid, &self.bssid, &self.security, &self.ipv4)).unwrap()
     }
 
-    /// WiFi is considered connected only when both SSID and IPv4 are available.
+    /// 同时拿到 SSID 和 IPv4 才认为 WiFi 已连接；只有 SSID 仍可能在等待 DHCP。
     pub fn connected(&self) -> bool {
         self.ssid.is_some() && self.ipv4.is_some()
     }
 
-    /// Matches a rule against this snapshot. BSSID comparison is case-insensitive;
-    /// security labels are normalized by [`security_matches`].
+    /// 判断当前快照是否匹配一条规则。
+    ///
+    /// SSID 必须完全相同；BSSID 比较忽略大小写；安全类型先由
+    /// [`security_matches`] 归一化，因此 `WPA2-PSK` 和 `wpa2` 可以匹配。
     pub fn matches(&self, w: &WifiRule) -> bool {
         self.ssid.as_ref() == Some(&w.ssid)
             && w.bssid.as_ref().is_none_or(|b| {
@@ -372,11 +379,11 @@ impl Network {
     }
 }
 
-/// Normalizes OS-specific security strings to a small comparison vocabulary.
+/// 把各平台五花八门的安全类型字符串归一化成少量可比较值。
 ///
-/// Examples: `WPA2-PSK`, `wpa2_psk` and `WPA2 Personal` all become `wpa2`.
-/// WPA2/WPA3 transition networks become `wpa2wpa3`, which is treated as
-/// compatible with either standalone mode.
+/// 例如 `WPA2-PSK`、`wpa2_psk` 和 `WPA2 Personal` 都会变成 `wpa2`；
+/// WPA2/WPA3 过渡网络会变成 `wpa2wpa3`，既能匹配纯 WPA2，也能匹配纯 WPA3。
+/// 未知或截断的企业级套件不会被降级成 WPA2，避免错误关联到不兼容的网络。
 pub fn security(s: &str) -> String {
     let s = s.to_ascii_lowercase().replace(['-', '_', ' '], "");
     if s.contains("eap") || s.contains("enterprise") {
@@ -398,67 +405,66 @@ pub fn security(s: &str) -> String {
     }
 }
 
-/// Compares security labels after normalization, allowing a WPA2/WPA3
-/// transition rule to match either pure mode.
+/// 归一化后比较安全类型；WPA2/WPA3 过渡规则可以匹配任一纯模式。
 pub fn security_matches(expected: &str, actual: &str) -> bool {
     let expected = security(expected);
     let actual = security(actual);
     expected == actual || (expected == "wpa2wpa3" && (actual == "wpa2" || actual == "wpa3"))
 }
 
-/// Complete state pushed to every subscribed UI.
+/// 推送给所有订阅界面的完整运行时快照。
 ///
-/// `sequence` increases on every publish and lets a UI discard out-of-order
-/// snapshots. `nextHeartbeatAt` and `nextRetryAt` are absolute Unix times so
-/// countdowns can be rendered locally without a 1 Hz IPC stream.
+/// `sequence` 每次发布递增，界面可据此丢弃乱序或过期的快照。
+/// `nextHeartbeatAt`/`nextRetryAt` 使用绝对 Unix 毫秒，界面本地计算倒计时，
+/// 不需要后台每秒通过 IPC 推送一次。
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Snapshot {
-    /// Config revision this state was produced from.
+    /// 生成该状态时使用的配置版本。
     pub revision: u64,
-    /// Last OS network snapshot used by the engine.
+    /// 状态机最近一次读取到的系统网络快照。
     pub network: Network,
-    /// Result of the most recent internet probe.
+    /// 最近一次互联网探测结果；认证成功但探测失败时仍为 false。
     pub internet_reachable: bool,
-    /// Set once any association succeeded in this process; used to distinguish
-    /// “never connected” from “lost after working”.
+    /// 当前进程内是否成功关联过任一 WiFi。
+    ///
+    /// 用来区分“从未连上过”和“连上后又掉了”；两者对通知和重试策略不同。
     pub has_connected: bool,
-    /// Whether the current network is governed by a rule that needs a portal.
+    /// 当前网络是否按规则需要门户认证。
     pub requires_auth: bool,
-    /// Portal access is considered valid for this identity: either a login
-    /// succeeded or the network was already reachable without a new login.
+    /// 当前网络身份是否已被视为可用：可能刚登录成功，也可能本来就已在线。
     pub authenticated: bool,
-    /// Automatic authentication is paused by the user.
+    /// 用户是否主动暂停了自动认证。
     pub paused: bool,
-    /// One of checking/offline/awaiting-address/connecting/authenticating/
-    /// verifying/online/cooldown/failed/paused/suspended/cancelled/
-    /// network-changed/exiting.
+    /// 状态机阶段，取值包括 checking/offline/awaiting-address/connecting/
+    /// authenticating/verifying/online/cooldown/failed/paused/suspended/
+    /// cancelled/network-changed/exiting。
     pub phase: String,
-    /// WiFi rule currently being attempted, if any.
+    /// 当前正在尝试的 WiFi 规则 ID；没有目标时为空。
     pub target_id: Option<String>,
-    /// Current attempt number within the candidate.
+    /// 当前候选 WiFi 的第几次尝试，从 1 开始。
     pub attempt: u32,
-    /// Total attempts configured for the current candidate.
+    /// 当前候选 WiFi 配置的最大尝试次数。
     pub max_attempts: u32,
-    /// Reasons collected when candidates fail in one round.
+    /// 本轮失败候选及失败原因，供界面展示失败清单。
     pub failures: Vec<Failure>,
-    /// Human-readable status; already redacted before publication.
+    /// 可直接展示给用户的状态文本；发布前已经过脱敏。
     pub message: String,
-    /// Absolute Unix ms for the next heartbeat, used by UI countdowns.
+    /// 下一次心跳的绝对 Unix 毫秒时间，供界面本地倒计时。
     pub next_heartbeat_at: Option<u64>,
-    /// Absolute Unix ms for the next automatic retry.
+    /// 下一次自动重试的绝对 Unix 毫秒时间；无冷却时为空。
     pub next_retry_at: Option<u64>,
-    /// The platform event watcher failed or is unavailable.
+    /// 平台事件监听失败或不可用；界面可见时会提高兜底轮询频率。
     pub monitor_degraded: bool,
-    /// Monotonic publish counter; lets clients discard stale snapshots.
+    /// 单调递增的发布序号，客户端用它丢弃迟到或乱序的旧快照。
     pub sequence: u64,
-    /// Journal revision for incremental log refreshes.
+    /// 日志 generation/revision；变化时界面才重新拉取日志。
     pub log_revision: u64,
-    /// Latest notification, shown once by id.
+    /// 最新一条通知；界面按 `id` 保证只展示一次。
     pub notification: Option<Notification>,
 }
 
-/// One failed candidate in the latest recovery round.
+/// 最近一轮恢复中失败的一个候选网络。
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Failure {
     pub id: String,
@@ -466,7 +472,7 @@ pub struct Failure {
     pub reason: String,
 }
 
-/// One notification emitted by the agent. The UI shows it once per `id`.
+/// 后台产生的一条通知；界面依据 `id` 去重，避免重复弹窗。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Notification {

@@ -1,14 +1,12 @@
-//! Bounded SQLite log journal.
+//! 有容量上限的 SQLite 日志库。
 //!
-//! The journal is an index, not an append-only file: every row stores its own
-//! byte cost, which lets pruning stop exactly at the configured budget without
-//! scanning message bodies. WAL keeps readers and the writer independent, while
-//! `max_page_count` and an incremental vacuum bound disk growth.
+//! 这不是简单的追加文件，而是一个带索引的日志库：每行单独记录字节成本，
+//! 清理时无需扫描正文就能停在预算附近。WAL 让读取和写入互不阻塞，
+//! `max_page_count` 与增量 vacuum 则限制数据库文件无限增长。
 //!
-//! Retention is enforced on open and whenever the budget is exceeded. Queries
-//! use a `(generation, timestamp, id)` cursor, so a page remains stable even
-//! while new rows arrive and a cleared journal is rejected instead of silently
-//! returning rows from a previous generation.
+//! 打开数据库以及每次超预算时都会执行保留策略。查询游标由
+//! `(generation, timestamp, id)` 组成：新日志插入不会打乱当前页；日志被清空后
+//! 旧游标会立即失效，而不是悄悄返回上一代数据。
 
 use crate::model::now;
 use anyhow::{Result, bail};
@@ -19,8 +17,10 @@ use std::{io::Write, path::Path};
 const RETENTION: u64 = 7 * 24 * 3600 * 1000;
 const BUDGET: u64 = 20 * 1024 * 1024;
 
-/// Stable cursor page request. `level`/`source`/`keyword` are empty for “all”;
-/// `limit` is clamped to 200 by the journal.
+/// 稳定的游标分页查询。
+///
+/// `level`/`source`/`keyword` 为空表示不筛选；`limit` 由日志库限制在
+/// 1..=200，传 0 时使用默认的 200 条。
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LogQuery {
@@ -33,7 +33,7 @@ pub struct LogQuery {
     pub end_time: Option<u64>,
 }
 
-/// Owns the SQLite connection and the in-memory byte accounting used to prune.
+/// 持有 SQLite 连接，并维护用于清理的内存字节统计。
 pub struct Journal {
     db: Connection,
     pub generation: u64,
@@ -42,7 +42,7 @@ pub struct Journal {
     pending: u32,
 }
 
-/// One log row before redaction and serialization.
+/// 写入前的一条日志：尚未脱敏、尚未序列化。
 pub struct LogWrite {
     pub level: String,
     pub source: String,
@@ -51,11 +51,11 @@ pub struct LogWrite {
 }
 
 impl Journal {
-    /// Opens or creates the database, applies pragmas and prunes old rows.
+    /// 打开/创建数据库，设置 pragma，并清理过期或超预算的日志。
     ///
-    /// `cache_size=-512` means a 512 KiB cache, not 512 pages. `mmap_size=0`
-    /// avoids mapping a potentially large file into every process. The WAL and
-    /// page limits are chosen to keep the idle working set predictable.
+    /// `cache_size=-512` 表示 512 KiB 缓存，不是 512 页；`mmap_size=0` 避免把
+    /// 可能很大的数据库映射进每个进程。WAL 自动 checkpoint 和页数上限共同
+    /// 控制空闲内存与磁盘占用，保证后台常驻时的工作集可预测。
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512; PRAGMA mmap_size=0; PRAGMA busy_timeout=3000; PRAGMA wal_autocheckpoint=128; PRAGMA journal_size_limit=1048576; PRAGMA max_page_count=8192;
@@ -90,12 +90,11 @@ impl Journal {
         }])
     }
 
-    /// Appends a batch in one transaction.
+    /// 在一个事务中批量追加日志。
     ///
-    /// A batch either commits completely or leaves the journal unchanged. This
-    /// matters for the logging sink: a bad oversized row must not partially
-    /// write the preceding rows. All fields are redacted before their byte cost
-    /// is measured, so the on-disk budget matches what a reader can see.
+    /// 一批日志要么全部提交，要么全部不写。日志 Sink 可能一次送来多条记录，
+    /// 其中一条超大记录不能让前面的记录“写了一半”。所有字段先脱敏再计算
+    /// 字节成本，保证磁盘预算统计的是读者实际能看到的内容。
     pub fn append_batch(&mut self, entries: &[LogWrite]) -> Result<()> {
         let tx = self.db.transaction()?;
         let mut added = 0;
@@ -129,9 +128,10 @@ impl Journal {
         Ok(())
     }
 
-    /// Deletes expired rows, then removes the oldest rows in 64-row chunks until
-    /// the byte budget is met. The removal query and the accounting use the same
-    /// ordering, so the reported size cannot drift from the actual table.
+    /// 先删除过期记录，再按最旧优先、每批 64 行删除，直到满足字节预算。
+    ///
+    /// 删除查询和内存统计使用完全相同的排序，避免统计值与表内真实数据漂移。
+    /// 每轮结束执行被动 checkpoint 和增量 vacuum，回收 WAL 与空闲页。
     fn prune(&mut self) -> Result<()> {
         self.db.execute(
             "DELETE FROM logs WHERE timestamp < ?1",
@@ -159,11 +159,11 @@ impl Journal {
         self.page(q, true)
     }
 
-    /// Fetches one page using the cursor tuple `(generation, timestamp, id)`.
+    /// 使用 `(generation, timestamp, id)` 游标读取一页。
     ///
-    /// The query orders by `timestamp DESC, id DESC` and fetches `limit + 1`
-    /// rows to decide `hasMore` without a second count. A page is capped at
-    /// 1 MiB of serialized JSON in addition to the row limit.
+    /// 按 `timestamp DESC, id DESC` 排序，并多取一行来判断 `hasMore`，避免每次
+    /// 翻页都额外执行 COUNT。除了条数上限，单页序列化 JSON 还限制在 1 MiB，
+    /// 防止日志正文很长时把一次 IPC 响应撑爆。
     fn page(&self, q: &LogQuery, include_total: bool) -> Result<Value> {
         let cursor = q
             .cursor
@@ -225,11 +225,10 @@ impl Journal {
         )
     }
 
-    /// Streams every matching row to a writer, page by page.
+    /// 按页把所有匹配记录流式写入目标 Writer。
     ///
-    /// The caller owns the file and must delete it on failure. JSON output is
-    /// wrapped in one object and written incrementally; text output is one line
-    /// per entry. No full history is ever materialized in memory.
+    /// 调用方负责文件生命周期，失败时必须删除半成品。JSON 输出包在一个对象里
+    /// 并逐条写入，文本输出一行一条；整个过程不会把完整历史载入内存。
     pub fn export(&self, q: &LogQuery, mut writer: impl Write, format: &str) -> Result<u64> {
         let mut page = q.clone();
         page.cursor = None;
@@ -278,10 +277,9 @@ impl Journal {
         Ok(count)
     }
 
-    /// Clears all rows and increments the generation.
+    /// 清空所有日志并递增 generation。
     ///
-    /// An old cursor becomes invalid immediately, which prevents a UI from
-    /// appending stale pages after the user clears the log.
+    /// 旧游标会立即失效，防止用户清空日志后，界面又把上一代的分页数据追加回来。
     pub fn clear(&mut self) -> Result<u64> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM logs", [])?;
@@ -295,11 +293,11 @@ impl Journal {
     }
 }
 
-/// Redacts both portal URLs and key/value secrets in free-form text.
+/// 对自由文本同时执行门户 URL 脱敏和键值密钥脱敏。
 ///
-/// The URL rule is intentionally broad: a full eportal URL contains the
-/// username, credential and client address in its query string, and is never
-/// useful in a log. The key/value rule covers JSON, query strings and shell-style output.
+/// URL 规则故意较宽：完整的 eportal URL 查询串包含用户名、密码和客户端地址，
+/// 对日志排查没有价值，直接整体替换。键值规则覆盖 JSON、查询字符串和
+/// shell 风格的 `key=value` 输出，避免密码换个格式就漏掉。
 pub fn redact(text: &str) -> String {
     if text.contains("/eportal/portal/") {
         return "[门户请求地址已脱敏]".into();

@@ -1,10 +1,9 @@
-//! Linux platform adapter.
+//! Linux 平台适配器。
 //!
-//! NetworkManager is accessed over the system D-Bus. The watcher subscribes to
-//! NetworkManager signals and logind's `PrepareForSleep`, so a resume produces
-//! an immediate check instead of waiting for the next heartbeat. Association
-//! reuses a matching NetworkManager profile or creates/updates a
-//! `NetMate-<rule>` profile, then activates it through D-Bus.
+//! 通过系统 D-Bus 访问 NetworkManager。监听器同时订阅 NetworkManager 信号和
+//! logind 的 `PrepareForSleep`，因此系统唤醒后会立即检查，而不是等下一次心跳。
+//! 关联时优先复用匹配的 NetworkManager profile，否则创建/更新
+//! `NetMate-<rule>` profile，再通过 D-Bus 激活。
 
 use super::*;
 use futures_util::StreamExt;

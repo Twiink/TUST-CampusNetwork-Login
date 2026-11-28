@@ -1,15 +1,13 @@
-//! WiFi selection, portal authentication and recovery state machine.
+//! WiFi 选择、门户认证与网络恢复状态机。
 //!
-//! [`Recovery::run`] is one bounded round. It never loops forever: each round
-//! either reaches a terminal state (`online`, `offline`, `paused`, `cancelled`,
-//! `failed`) or returns a `cooldown` deadline for the agent to schedule later.
-//! This makes the engine testable and prevents two heartbeat ticks from running
-//! overlapping recovery rounds.
+//! [`Recovery::run`] 表示一轮有边界的恢复：它不会无限循环，每轮要么到达终止
+//! 状态（`online`、`offline`、`paused`、`cancelled`、`failed`），要么返回
+//! 一个 `cooldown` 截止时间，由后台稍后重新调度。这样既方便单元测试，也避免
+//! 两个心跳同时在跑恢复轮次。
 //!
-//! Identity checks surround every network call. `same_network` re-reads the OS
-//! snapshot after an await point and aborts the round if the device roamed to a
-//! different SSID/BSSID/IPv4. Without that guard, a slow portal response from
-//! the old network could mark the new network as authenticated.
+//! 每个网络调用前后都会检查网络身份。`same_network` 在 await 之后重新读取
+//! 系统快照；只要 SSID/BSSID/IPv4 变化，就立即放弃本轮。没有这个保护，
+//! 旧网络迟到的门户响应可能把新网络错误标记为已认证。
 
 use crate::{
     auth::{PROBES, PortalPool},
@@ -18,16 +16,21 @@ use crate::{
 use anyhow::{Result, bail};
 use std::{future::Future, sync::Arc, time::Duration};
 
-/// The OS boundary required by the engine. Tests implement this trait with an
-/// in-memory fake instead of touching real WiFi hardware.
+/// 状态机依赖的操作系统边界。
+///
+/// 测试用内存实现替代真实无线网卡，因此认证、重试和冷却逻辑都可以在
+/// CI 中确定性运行，不依赖校园门户或具体硬件。
 pub trait Wifi: Send + Sync + 'static {
     fn snapshot(&self) -> impl Future<Output = Result<Network>> + Send;
     fn scan(&self) -> impl Future<Output = Result<Vec<Network>>> + Send;
     fn connect(&self, rule: &WifiRule) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// Why a recovery round started. Manual triggers keep working even when the
-/// corresponding automatic switch is disabled; background triggers respect it.
+/// 恢复轮次的触发来源。
+///
+/// 手动登录、手动连接和“立即重试”即使关闭了自动开关也必须执行；
+/// `Startup` 和 `Check` 属于后台触发，需要遵守启动自动连接和运行时自动恢复
+/// 两个独立设置。
 #[derive(Clone)]
 pub enum Trigger {
     Startup,
@@ -37,7 +40,7 @@ pub enum Trigger {
     Connect(String),
 }
 
-/// Persistent recovery engine state plus one round's working set.
+/// 可跨轮次保留的恢复状态，以及本轮使用的配置、会话和探测地址。
 pub struct Recovery<P: Wifi> {
     pub platform: Arc<P>,
     pub config: Config,
@@ -61,17 +64,15 @@ impl<P: Wifi> Recovery<P> {
         }
     }
 
-    /// Runs one recovery round.
+    /// 执行一轮恢复。
     ///
-    /// `publish` is called whenever user-visible state changes. The callback may
-    /// persist or broadcast the snapshot, but must not block: it is invoked on
-    /// the recovery task and a slow UI must not stall authentication.
+    /// 每当用户可见状态变化时调用 `publish`。回调可以持久化或广播快照，
+    /// 但必须立即返回：它运行在恢复任务中，界面卡顿不能反过来阻塞认证。
     pub async fn run(&mut self, trigger: Trigger, publish: impl Fn(&Snapshot)) -> Result<()> {
         let mut network = self.platform.snapshot().await?;
 
-        // Association without an address is common right after resume or DHCP
-        // renewal. Delay the portal decision briefly instead of declaring the
-        // network authenticated or failed at the first empty IPv4.
+        // 刚唤醒或 DHCP 续租时，经常先有 SSID、后才有 IPv4。这里短暂等待地址，
+        // 不能因为第一次读不到 IPv4 就判定网络失败或已认证。
         if network.enabled && network.ssid.is_some() && network.ipv4.is_none() {
             self.state.network = network.clone();
             self.state.phase = "awaiting-address".into();
@@ -88,8 +89,8 @@ impl<P: Wifi> Recovery<P> {
             }
         }
 
-        // A cooldown belongs to the previous round. Keep it only while the same
-        // network is still selected; a genuine network change starts fresh.
+        // 冷却时间属于上一轮。只有网络身份未变时才保留；真正切换到新网络后
+        // 应重新开始，不受旧冷却限制。
         let mut cooldown = self.state.next_retry_at.filter(|time| *time > now());
         self.state.has_connected |= network.connected();
         if self.state.network.key() != network.key() {
@@ -106,9 +107,8 @@ impl<P: Wifi> Recovery<P> {
         let n = &self.state.network;
         let previously_online = self.state.internet_reachable;
 
-        // Explicit WiFi rules win. For an unknown network, use the campus
-        // heuristic: a TUST/CU_TUST SSID on a 10/8 address is assumed to need
-        // portal authentication.
+        // 显式规则优先。未配置的网络才使用校园网启发式：SSID 以 TUST 或
+        // CU_TUST 开头，且拿到 10/8 地址，才假定需要门户认证。
         self.state.requires_auth = self
             .config
             .wifi_rules
@@ -127,9 +127,9 @@ impl<P: Wifi> Recovery<P> {
             return Ok(());
         }
 
-        // Startup and runtime recovery are separate user choices. A startup run
-        // must not associate a new WiFi when "keep current connection" is on,
-        // and a runtime check must not switch WiFi when automatic reconnect is off.
+        // “启动自动连接”和“运行时自动恢复”是两个独立用户开关：
+        // - 启动且关闭自动连接时，只在已连接且允许重连的情况下继续；
+        // - 运行时检查关闭自动重连后，不得主动切换 WiFi。
         if matches!(trigger, Trigger::Startup)
             && !self.config.settings.startup_auto_connect
             && (!n.connected() || !self.config.settings.auto_reconnect)
@@ -143,8 +143,8 @@ impl<P: Wifi> Recovery<P> {
             Trigger::Login | Trigger::Connect(_) | Trigger::Retry
         );
 
-        // Even a connected network may only have portal access. Probe before
-        // treating the saved authentication flag as proof of internet access.
+        // 已关联 Wi-Fi 不代表互联网可用，可能仍停在强制门户。必须重新探测，
+        // 不能拿上一次的 authenticated 标志当成本次联网成功的证据。
         if !matches!(trigger, Trigger::Connect(_)) && n.connected() {
             let identity = n.key();
             let client = self.portals.for_network(n)?;
@@ -167,9 +167,8 @@ impl<P: Wifi> Recovery<P> {
             } else if matches!(trigger, Trigger::Check)
                 && (previously_online || self.offline_streak > 0)
             {
-                // Heartbeat failures are debounced. A single transient DNS or
-                // probe failure must not tear down a working association; only
-                // reaching the configured threshold falls through to recovery.
+                // 心跳失败要防抖：一次 DNS 抖动或探测超时不能拆掉正常关联。
+                // 只有连续失败达到阈值，才继续执行下面的恢复流程。
                 self.offline_streak += 1;
                 if self.offline_streak < self.config.settings.heartbeat_failure_threshold {
                     publish(&self.state);
@@ -190,8 +189,8 @@ impl<P: Wifi> Recovery<P> {
                 return Ok(());
             }
             if let Some(deadline) = cooldown {
-                // A heartbeat during cooldown is a status update, not a new
-                // recovery round. Preserve the original deadline.
+                // 冷却期间的心跳只刷新状态，不应重新开始恢复轮次；
+                // 必须保留原来的 next_retry_at，避免每次心跳都重置计时。
                 self.state.phase = "cooldown".into();
                 self.state.next_retry_at = Some(deadline);
                 publish(&self.state);
@@ -206,9 +205,8 @@ impl<P: Wifi> Recovery<P> {
             .max_by_key(|w| usize::from(w.bssid.is_some()) + usize::from(w.security.is_some()))
             .cloned();
 
-        // Auto-create a rule for an unknown campus network only when it has a
-        // real address. This lets first-run users authenticate without a manual
-        // setup step while avoiding rules for half-associated networks.
+        // 只有拿到真实地址的未知校园网才自动建规则。这样首次使用可以少一步
+        // 手动配置，又不会为“只关联了一半”的网络留下无效规则。
         if current.is_none() && self.state.network.ssid.is_some() {
             let name = self.state.network.ssid.clone().unwrap();
             if !self.config.wifi_rules.iter().any(|w| w.ssid == name)
@@ -249,11 +247,11 @@ impl<P: Wifi> Recovery<P> {
             .map(|w| w.id.clone())
             .or_else(|| self.state.target_id.clone());
 
-        // Candidate construction is trigger-specific:
-        // - manual Connect: exactly the requested rule;
-        // - manual Login: the current rule (or a synthetic current one);
-        // - startup with keep-current: only the current rule;
-        // - normal recovery: every auto-connect rule, including the current one.
+        // 候选网络按触发来源构造：
+        // - 手动连接：只尝试指定规则；
+        // - 手动登录：只尝试当前规则，必要时构造一个临时规则；
+        // - 启动且保留当前连接：只尝试当前规则；
+        // - 普通恢复：所有自动连接规则，包括当前网络。
         let mut candidates = match &trigger {
             Trigger::Connect(id) => vec![
                 self.config
@@ -341,9 +339,8 @@ impl<P: Wifi> Recovery<P> {
                         continue;
                     }
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-                    // Association and DHCP are asynchronous. Poll the OS snapshot
-                    // for a bounded interval instead of assuming connect() means
-                    // "ready for a portal request".
+                    // 关联和 DHCP 都是异步的。connect() 返回只代表系统接受请求，
+                    // 这里在 15 秒内轮询快照，等 SSID/IPv4 都就绪后再访问门户。
                     loop {
                         let network = self.platform.snapshot().await?;
                         if network.connected() && network.matches(&candidate) {
@@ -382,9 +379,8 @@ impl<P: Wifi> Recovery<P> {
                     }
                     self.state.phase = "authenticating".into();
                     publish(&self.state);
-                    // Accounts are tried in the user's linked order. Only when
-                    // no account is linked does the current account serve as a
-                    // fallback.
+                    // 账号严格按用户关联顺序尝试；只有完全没有关联账号时，
+                    // 才回退到“当前账号”。不要擅自把当前账号追加到末尾。
                     let mut accounts: Vec<_> = candidate
                         .linked_account_ids
                         .iter()
@@ -426,10 +422,9 @@ impl<P: Wifi> Recovery<P> {
                 }
                 self.state.phase = "verifying".into();
                 publish(&self.state);
-                // A fresh portal login is confirmed once: the portal response is
-                // authoritative and a second probe may race with policy routing.
-                // An already-authenticated network uses the heartbeat threshold
-                // so a transient probe failure does not erase a valid session.
+                // 刚登录成功只确认一次：门户响应本身就是权威结果，过快再探测
+                // 可能撞上策略路由尚未生效。已经认证过的网络则使用心跳阈值，
+                // 避免一次临时探测失败就清掉有效会话。
                 let confirmations = if candidate.requires_auth && !self.state.authenticated {
                     1
                 } else {
@@ -464,9 +459,8 @@ impl<P: Wifi> Recovery<P> {
                     return Ok(());
                 }
                 if self.state.authenticated {
-                    // Distinguish "portal accepted credentials" from "internet
-                    // actually works". This is a common captive-portal failure
-                    // mode and must remain visible to the user.
+                    // 明确区分“门户接受了账号”和“互联网真的可达”。这是强制
+                    // 门户最常见的故障之一，必须原样展示给用户，不能报成成功。
                     reason = "门户已认证，但互联网不可达".into();
                     break;
                 }
@@ -482,8 +476,8 @@ impl<P: Wifi> Recovery<P> {
         }
         self.state.phase = "failed".into();
         self.state.message = "所有候选网络均未恢复".into();
-        // Automatic rounds schedule another attempt; a manual login/connect
-        // reports the failure immediately and leaves scheduling to the user.
+        // 自动轮次失败后进入冷却并安排下一次尝试；手动登录/连接只立即报告
+        // 失败，后续是否重试由用户决定，不能偷偷继续循环。
         if self.config.settings.auto_reconnect
             && !matches!(trigger, Trigger::Login | Trigger::Connect(_))
         {
@@ -496,9 +490,9 @@ impl<P: Wifi> Recovery<P> {
         Ok(())
     }
 
-    /// Re-reads the network after an await point and invalidates the round when
-    /// the identity changed. Returning `false` means the caller must stop without
-    /// publishing success or failure for the old network.
+    /// 在 await 之后重新读取网络，并在身份变化时作废本轮。
+    ///
+    /// 返回 `false` 表示调用方必须立即停止，不能对旧网络发布成功或失败状态。
     async fn same_network(&mut self, identity: &str, publish: &impl Fn(&Snapshot)) -> Result<bool> {
         let actual = self.platform.snapshot().await?;
         if actual.enabled && actual.key() == identity {
@@ -705,7 +699,8 @@ mod tests {
                     engine.run(Trigger::Check, |_| {}).await.unwrap();
                     assert!(p.connections.lock().unwrap().is_empty());
                 }
-                // A real association followed by loss exercises the runtime switch.
+                // 模拟“曾经真实关联、随后掉线”的场景，验证运行时自动重连开关
+                // 而不是启动开关决定下一轮是否主动切换 WiFi。
                 engine.state.has_connected = true;
                 engine.state.network = Network::default();
                 *p.network.lock().unwrap() = Network {

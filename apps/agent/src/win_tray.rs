@@ -1,8 +1,7 @@
-//! Native Win32 tray icon and context menu.
+//! 原生 Win32 托盘图标与右键菜单。
 //!
-//! A hidden message-only window receives tray callbacks and power broadcasts.
-//! Menu actions are forwarded through the same `Call` channel as IPC commands,
-//! never executed on the window thread.
+//! 一个隐藏的 message-only 窗口接收托盘回调和电源广播。菜单动作通过与其他 IPC
+//! 命令相同的 `Call` 通道提交，绝不在窗口消息线程里直接执行认证或配置操作。
 
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;

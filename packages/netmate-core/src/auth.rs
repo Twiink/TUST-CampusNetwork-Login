@@ -1,40 +1,45 @@
-//! Campus portal client and internet-availability probes.
+//! 校园门户客户端与互联网连通性探测。
 //!
-//! The portal implementation is intentionally small and deterministic:
-//! - requests are bound to the current WiFi IPv4 address, so they cannot leak
-//!   through a VPN or a previously selected interface;
-//! - redirects and proxies are disabled, because a captive portal often answers
-//!   with a redirect instead of the expected JSONP;
-//! - response bodies are streamed with a hard 8 KiB cap, so a hostile or broken
-//!   portal cannot make the agent allocate unbounded memory.
+//! 门户实现刻意保持小而确定，原因有三点：
+//! - 请求绑定当前 WiFi 的 IPv4 源地址，避免被 VPN 或上一次选择的接口劫持；
+//! - 禁用代理和重定向，因为强制门户经常返回 302 或登录页，而不是预期 JSONP；
+//! - 响应体按块读取并限制在 8 KiB，恶意或异常门户无法让后台无限分配内存。
+//!
+//! 所有错误信息只描述用户可采取的动作，不包含 URL、用户名或密码；更底层的
+//! 错误也不会直接透传，避免凭据随日志或界面文本泄漏。
 
 use crate::model::{Account, Network};
 use anyhow::{Result, bail};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{sync::Mutex, time::Duration};
 
-/// Connectivity-check endpoints. They return 204 only when the request reached
-/// the real internet, not the captive portal.
+/// 连通性检查地址。
+///
+/// 只有请求真正到达互联网时才返回 204；被强制门户拦截时通常会得到 200、
+/// 302 或登录页，因此不能把“HTTP 请求成功”误判为“已经联网”。
 pub const PROBES: [&str; 3] = [
     "http://connectivitycheck.platform.hicloud.com/generate_204",
     "http://connect.rom.miui.com/generate_204",
     "http://www.google.cn/generate_204",
 ];
 
-/// A portal HTTP client bound to one local address.
+/// 绑定到某个本地地址的门户 HTTP 客户端。
 #[derive(Clone)]
 pub struct Portal {
     client: reqwest::Client,
 }
 
-/// One source-bound pool for the current network. Changing identity drops idle sockets.
+/// 当前网络专用、绑定源地址的客户端池。
+///
+/// 网络身份变化时会丢弃旧客户端及其空闲连接，防止旧会话的 TCP socket
+/// 被复用到新 SSID/BSSID 上。
 #[derive(Default)]
 pub struct PortalPool(Mutex<Option<(String, Portal)>>);
 
 impl PortalPool {
-    /// Reuses the client while the network identity is unchanged. A new BSSID or
-    /// IPv4 address creates a fresh pool so idle sockets cannot carry the old
-    /// session to the new network.
+    /// 网络身份未变化时复用客户端；BSSID、安全类型或 IPv4 变化时重建。
+    ///
+    /// 复用可以避免每次心跳都重新握手，重建则保证旧连接不会跨越网络切换。
     pub fn for_network(&self, network: &Network) -> Result<Portal> {
         let key = network.key();
         let mut cached = self.0.lock().unwrap();
@@ -50,10 +55,11 @@ impl PortalPool {
 }
 
 impl Portal {
-    /// Builds a client with a fixed source address and short timeouts.
+    /// 构造绑定固定源地址、带短超时的 HTTP 客户端。
     ///
-    /// `no_proxy` is deliberate: a user-level HTTP proxy would turn a campus
-    /// portal probe into a request from somewhere else and produce false results.
+    /// `no_proxy` 是刻意设置：用户级 HTTP 代理会把校园门户请求转发到别处，
+    /// 既可能绕过校园网策略，也会让 204 探测得到错误结果。重定向策略设为
+    /// `none`，这样 302 会原样暴露为失败，而不是被悄悄跟随到登录页。
     pub fn new(ip: Option<std::net::IpAddr>) -> Result<Self> {
         let mut builder = reqwest::Client::builder()
             .no_proxy()
@@ -70,11 +76,10 @@ impl Portal {
         })
     }
 
-    /// Probes all URLs concurrently and returns on the first 204.
+    /// 并发探测所有地址，任意一个返回 204 就立即判定在线。
     ///
-    /// A 200 response is not enough: captive portals commonly answer with a
-    /// login page and status 200. The caller can stop waiting as soon as one
-    /// probe proves real internet access.
+    /// 不能只判断 200：强制门户通常用 200 返回登录页。使用 `FuturesUnordered`
+    /// 可以在一路成功时马上结束，不必等最慢的地址超时。
     pub async fn online(&self, urls: &[String]) -> bool {
         let mut pending = FuturesUnordered::new();
         for url in urls {
@@ -89,10 +94,10 @@ impl Portal {
         false
     }
 
-    /// Sends one portal login request and parses its JSON/JSONP result.
+    /// 发送一次门户登录请求并解析 JSON/JSONP 结果。
     ///
-    /// The 8 KiB cap applies to the decoded bytes, not the declared content
-    /// length, so chunked responses are bounded as well.
+    /// 8 KiB 上限统计的是实际解码后的字节数，而不是响应头声明的长度；
+    /// 因此分块传输、缺失 Content-Length 或错误声明长度都无法绕过限制。
     pub async fn login(&self, account: &Account, network: &Network) -> Result<String> {
         let url = login_url(account, network)?;
         let mut response = self
@@ -118,12 +123,11 @@ impl Portal {
         parse_login(std::str::from_utf8(&bytes)?)
     }
 
-    /// Logs out of the specified portal server.
+    /// 向指定门户服务器发送注销请求。
     ///
-    /// Logout is best-effort at the recovery layer; this function only reports
-    /// whether the server accepted the request. The caller pauses automatic
-    /// authentication separately, so a failed logout cannot immediately trigger
-    /// a new login loop.
+    /// 这里只负责报告服务器是否接受注销；真正的“暂停自动认证”由调用方单独
+    /// 持久化。即使注销请求失败，也不能立刻触发自动登录，否则会形成
+    /// “注销 → 重新登录 → 再注销”的死循环。
     pub async fn logout(&self, server: &str) -> Result<()> {
         let mut response = self
             .client
@@ -156,11 +160,11 @@ impl Portal {
     }
 }
 
-/// Builds the exact eportal login URL used by the TUST portal.
+/// 构造 TUST 门户使用的 eportal 登录 URL。
 ///
-/// The account is encoded as `,0,<username><isp-suffix>`. Query pairs are
-/// appended through `url::Url`, then three characters are restored to their
-/// portal-specific spelling because the server compares the raw query string.
+/// 账号按 `,0,<username><isp-suffix>` 编码；运营商分别追加 `@unicom`、
+/// `@cmcc` 或 `@telecom`。参数通过 `url::Url` 追加后再恢复三个门户特有的
+/// 字符写法：门户比较的是原始查询串，而不是标准 URL 解码后的值。
 pub fn login_url(a: &Account, n: &Network) -> Result<String> {
     let suffix = match a.isp.as_str() {
         "cucc" => "@unicom",
@@ -202,10 +206,10 @@ pub fn login_url(a: &Account, n: &Network) -> Result<String> {
         .replace("%7E", "~"))
 }
 
-/// Extracts the JSON payload from either bare JSON or a JSONP wrapper.
+/// 从裸 JSON 或 JSONP 包装中提取 JSON 数据。
 ///
-/// This is data parsing, not script evaluation: only the substring between the
-/// first `(` and the last `)` is passed to `serde_json`.
+/// 这是数据解析，不执行脚本：只截取第一个 `(` 和最后一个 `)` 之间的内容交给
+/// `serde_json`。因此门户返回恶意 JavaScript 时不会被求值。
 pub fn jsonp(body: &str) -> Result<serde_json::Value> {
     let text = body.trim();
     let payload = if text.starts_with('{') {
@@ -223,10 +227,10 @@ pub fn jsonp(body: &str) -> Result<serde_json::Value> {
     serde_json::from_str(payload).map_err(|_| anyhow::anyhow!("门户响应格式无效"))
 }
 
-/// Interprets a login response.
+/// 解释门户登录响应。
 ///
-/// `status == 1` and the legacy “已经在线” message are both success. Any other
-/// status is reported as a credential/ISP error rather than a transport error.
+/// `status == 1` 和旧接口的“已经在线”都算成功；其他状态一律按账号、密码或
+/// 运营商错误处理，而不是误报成网络传输失败，便于用户直接修正配置。
 pub fn parse_login(body: &str) -> Result<String> {
     let value = jsonp(body)?;
     let msg = value["msg"].as_str().unwrap_or("");

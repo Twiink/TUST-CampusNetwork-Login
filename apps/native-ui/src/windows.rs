@@ -1,14 +1,12 @@
 #![allow(unsafe_op_in_unsafe_fn)]
-//! Win32 implementation of the NetMate pages.
+//! NetMate 页面的 Win32 实现。
 //!
-//! `linux.rs` defines the shared information architecture; this file reproduces
-//! it with native controls and a small GDI surface layer. The page is retained
-//! between snapshots and controls are patched by id, because destroying and
-//! recreating native windows on every heartbeat would flicker and lose focus.
+//! `linux.rs` 定义共享信息架构，本文件用原生控件和少量 GDI 绘制复现。
+//! 页面在快照之间保留，控件按 ID 原地修补；如果每个心跳都销毁重建原生窗口，
+//! 会闪烁并丢失焦点。
 //!
-//! All coordinates are expressed in 96-DPI content units and scaled at draw
-//! time, so window resizing and per-monitor DPI changes do not require a second
-//! layout implementation.
+//! 所有坐标使用 96-DPI 内容单位，绘制时再缩放，因此窗口缩放和不同显示器 DPI
+//! 变化不需要第二套布局代码。
 
 mod appearance;
 use crate::client::{self, Event};
@@ -1138,9 +1136,9 @@ fn trace(stage: &str) {
     }
 }
 
-/// Registers window classes, creates the main window and enters the Win32
-/// message loop. The agent connection and state subscription are established
-/// before the first page is rendered.
+/// 注册窗口类、创建主窗口并进入 Win32 消息循环。
+///
+/// 后台连接和状态订阅会在第一页渲染之前建立，避免首帧显示空配置。
 pub fn run() {
     unsafe {
         if let Ok(existing) = FindWindowW(w!("NetMateNativeUi"), None) {
@@ -1391,10 +1389,10 @@ fn page_group(page: u16) -> u16 {
     }
 }
 /// Rebuilds the sidebar and the current page; drafts keep typed text across rebuilds.
-/// Rebuilds the active page when its identity or width changes.
+/// 当页面身份或窗口宽度变化时重建当前页。
 ///
-/// Native child windows are retained between heartbeat snapshots; page
-/// functions patch existing controls by id to preserve focus and scroll.
+/// 心跳快照之间保留原生子窗口；页面函数按 ID 修补已有控件，
+/// 以保留输入焦点和滚动位置。
 unsafe fn render(h: HWND) {
     trace(&format!("render page={}", ui().page));
     let rect = client(h);
@@ -2300,7 +2298,7 @@ unsafe fn account_card(
     }
     y + DECK.1.max(total) + 22
 }
-/// Home: account card, recovery failures, live metrics and WiFi details.
+/// 首页：账号卡、恢复失败清单、实时指标和 WiFi 详情。
 unsafe fn home_page(h: HWND) {
     let (snapshot, config) = {
         let s = ui();
@@ -2575,7 +2573,7 @@ unsafe fn empty_box(h: HWND, x: i32, y: i32, width: i32, message: &str) -> i32 {
     set_bottom(boxed, bottom + 24);
     bottom + 24
 }
-/// Settings: draft-based account/WiFi editors, scan results and behaviour rows.
+/// 设置页：基于草稿的账号/WiFi 编辑、扫描结果和行为开关。
 unsafe fn settings_page(h: HWND) {
     let config = ui().config.clone();
     anchor(h, 0, "账号配置");
@@ -3631,7 +3629,7 @@ unsafe fn apply_log_filter(h: HWND) {
     }
     reload_logs();
 }
-/// Logs: filter toolbar, paginated rows and the detail/export actions.
+/// 日志页：筛选工具栏、分页行、详情与导出操作。
 unsafe fn logs_page(h: HWND) {
     let (query, rows, dark) = {
         let s = ui();
@@ -4043,7 +4041,7 @@ unsafe fn detail_page(h: HWND) {
         go(h, LOGS)
     });
 }
-/// About: version, signed update state and project links.
+/// 关于页：版本号、签名更新状态和项目链接。
 unsafe fn about_page(h: HWND) {
     // Layout as in linux.rs: a 320×200 version card beside the name, then 核心功能 | 更新检查
     // over 项目信息.

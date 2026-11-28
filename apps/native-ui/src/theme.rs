@@ -1,9 +1,8 @@
-//! Appearance persistence for the UI process.
+//! UI 进程的主题持久化。
 //!
-//! The theme is intentionally not part of `config-v1.json`: it is a per-device
-//! display preference, not network policy. Writes are debounced and performed
-//! off the UI thread because `atomic_write` calls `fsync`, which can otherwise
-//! stall the first frames of the toggle animation.
+//! 主题刻意不写入 `config-v1.json`：它是每台设备的显示偏好，不属于网络策略，
+//! 也不应随账号同步。写入放到独立线程并合并连续选择，因为 `atomic_write`
+//! 会执行 `fsync`，否则可能卡住切换动画的前几帧。
 use netmate_core::store::{atomic_write, data_dir, private_dir};
 use std::sync::{Condvar, Mutex};
 
@@ -16,8 +15,7 @@ pub fn saved_dark() -> Option<bool> {
     }
 }
 
-/// Writes the theme atomically. The file is tiny, but the sync still matters:
-/// a crash during a theme change must not leave a half-written token.
+/// 原子写入主题。文件虽小，同步仍然必要：主题切换期间崩溃不能留下半截值。
 pub fn save(dark: bool) -> anyhow::Result<()> {
     let directory = data_dir()?;
     private_dir(&directory)?;

@@ -1,15 +1,13 @@
-//! OS network snapshots without Node, JavaScript or a GUI runtime.
+//! 不依赖 Node、JavaScript 或 GUI 运行时的系统网络快照。
 //!
-//! Each platform module exposes two blocking queries plus, where the OS supports
-//! it, a push watcher:
-//! - [`current_wifi`] returns the associated SSID/BSSID/security and link data;
-//! - [`network_info`] returns the IPv4/IPv6/MAC/gateway/DNS of the active path;
-//! - `watch_network` (Linux/Windows) calls a callback when the association or
-//!   link state changes.
+//! 每个平台模块提供两个阻塞查询，并在系统支持时提供事件监听：
+//! - [`current_wifi`]：当前关联的 SSID/BSSID/安全类型和链路信息；
+//! - [`network_info`]：活动路径的 IPv4/IPv6/MAC/网关/DNS；
+//! - `watch_network`（Linux/Windows）：关联或链路状态变化时回调通知。
 //!
-//! Linux reads nl80211/netlink directly, Windows uses Native WiFi, and macOS
-//! uses CoreWLAN. The agent treats all three as the same [`NativeWifiInfo`] and
-//! [`NativeNetworkInfo`] DTOs, so the recovery engine stays platform-neutral.
+//! Linux 直接读 nl80211/netlink，Windows 使用 Native WiFi，macOS 使用 CoreWLAN。
+//! 后台把三者统一成 [`NativeWifiInfo`] 和 [`NativeNetworkInfo`]，恢复状态机
+//! 因此不需要知道底层系统差异。
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
 #[cfg(target_os = "linux")]
@@ -49,7 +47,7 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeWifiInfo {
-    /// SSID is absent when the interface is down or permission is denied.
+    /// 接口关闭或权限不足时为空；权限不足通常发生在 macOS 未授权定位服务时。
     pub ssid: Option<String>,
     pub bssid: Option<String>,
     pub rssi: Option<i32>,

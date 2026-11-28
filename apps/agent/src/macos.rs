@@ -1,13 +1,12 @@
-//! macOS platform adapter.
+//! macOS 平台适配器。
 //!
-//! CoreWLAN queries and association live in `netmate-platform`; this module
-//! owns the macOS-specific lifecycle:
-//! - launch and supervise the Swift menu-bar host;
-//! - serialize association requests;
-//! - write a LaunchAgent plist for login startup.
+//! CoreWLAN 查询和关联位于 `netmate-platform`；本模块负责 macOS 特有生命周期：
+//! - 启动并监督 Swift 菜单栏宿主；
+//! - 用互斥锁串行化关联请求；
+//! - 为登录自启写入 LaunchAgent plist。
 //!
-//! Notifications are emitted by the Swift host from snapshots, so `notify` here
-//! is intentionally a no-op.
+//! 通知由 Swift 宿主根据快照发出，因此这里的 `notify` 是刻意留空，
+//! 避免同一事件既从后台弹一次、又从菜单栏弹一次。
 
 use super::*;
 #[derive(Clone)]
@@ -80,7 +79,8 @@ impl Wifi for Platform {
     }
     async fn connect(&self, rule: &WifiRule) -> Result<()> {
         let rule = rule.clone();
-        // Move the guard into the OS call: aborting the waiter cannot release it early.
+        // 把串行锁的所有权移进阻塞任务：即使等待方被取消，锁也只会在真正的
+        // CoreWLAN 关联调用结束后释放，避免两个连接操作互相覆盖。
         let serial = self.connection.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let _serial = serial;

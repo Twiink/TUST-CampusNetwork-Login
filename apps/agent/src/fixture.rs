@@ -1,4 +1,8 @@
-//! Controlled OS boundary used only by the separately built native UI test driver.
+//! 仅供单独构建的原生 UI 测试驱动使用的受控系统边界。
+//!
+//! 测试驱动需要在不触碰真实无线网卡的情况下验证界面布局、IPC 和状态更新；
+//! 这里的实现返回固定的“已连接但无 SSID”快照，并让 `connect` 明确失败，
+//! 从而保证测试不会意外修改宿主机的网络配置。
 use super::*;
 #[derive(Clone)]
 pub struct Platform;

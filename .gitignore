@@ -151,3 +151,8 @@ previous-release/
 /apps/macos/generated/
 /apps/macos/NetMate.xcodeproj/
 **/__pycache__/
+# OpenViking local-only state; config.json stays trackable
+.openviking/config.local.json
+.openviking/media/
+.openviking/downloads/
+.openviking/pending-memory.md

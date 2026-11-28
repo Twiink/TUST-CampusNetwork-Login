@@ -1,11 +1,14 @@
 /*
- Minimal client for the Rust agent's framed-JSON IPC.
+ Rust 后台分帧 JSON IPC 的最小 Swift 客户端。
 
- Frame layout is a 4-byte big-endian length followed by UTF-8 JSON. Every call
- opens a fresh Unix socket; `subscribe` keeps one socket open for snapshots.
- If the socket is missing, `request` launches the sibling `netmate-agent
- --background` process and retries for up to five seconds. This is what makes
- the UI usable when it is launched directly from Finder.
+ 每个帧由 4 字节大端长度前缀和紧随其后的 UTF-8 JSON 组成，长度上限为 2 MiB；
+ 先校验长度再分配缓冲区，避免异常对端诱导超大内存分配。普通命令每次新建
+ 一条短连接，完成请求/响应后立即关闭；`subscribe` 则保留一条 Unix socket，
+ 持续接收后台快照。
+
+ 如果 `agent.sock` 不存在，`request` 会启动与当前可执行文件同目录的
+  `netmate-agent --background`，并在最多 5 秒内反复重连。这样从 Finder 直接
+ 打开 App 时，界面可以自行拉起后台，而不要求用户预先运行命令行。
 */
 import Foundation
 import Darwin
@@ -36,7 +39,8 @@ public final class Client: @unchecked Sendable {
             do { try process.run() } catch { spawnError="\(error)" }
             for _ in 0..<50 {Thread.sleep(forTimeInterval:0.1);socketFD=try? connect();if socketFD != nil{break}}
             if socketFD == nil {
-                // CI captures the app's stderr; surface why the agent never answered.
+                // CI 会收集应用 stderr：把 socket 路径、子进程状态和同目录可执行文件
+                // 一并输出，便于区分“后台未启动”“退出过早”和“打包漏文件”。
                 let exists=FileManager.default.fileExists(atPath:executable.path)
                 let siblings=(try? FileManager.default.contentsOfDirectory(atPath:executable.deletingLastPathComponent().path).joined(separator:",")) ?? "?"
                 let fate=process.isRunning ? "running" : "exited \(process.terminationStatus) \(process.terminationReason.rawValue)"

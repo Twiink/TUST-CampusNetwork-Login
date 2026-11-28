@@ -1,9 +1,8 @@
-//! Windows platform adapter.
+//! Windows 平台适配器。
 //!
-//! Native WiFi supplies connection snapshots and scan notifications; the WLAN
-//! watcher keeps its registration alive for the process lifetime. `watch`
-//! forwards interface/connection notifications, and association calls are
-//! serialized so two UI actions cannot race inside the WLAN API.
+//! Native WiFi 提供连接快照和扫描通知；WLAN 监听器在整个进程生命周期内保持注册。
+//! `watch` 转发接口/连接通知，关联调用则串行执行，避免两个 UI 操作同时进入
+//! WLAN API 造成竞争。
 
 use super::*;
 use std::sync::Arc;
@@ -82,7 +81,8 @@ fn refresh_scan(h: HANDLE, guid: &windows::core::GUID) -> Result<()> {
     } else {
         Err(anyhow::anyhow!("系统未接受扫描，错误 {scan}"))
     };
-    // Unregister waits for callbacks to finish before the boxed context is released.
+    // 注销通知时同步等待进行中的回调结束，之后才能释放传入的 boxed context；
+    // 若提前释放，WLAN API 仍可能回调并访问已失效的指针。
     unsafe {
         WlanRegisterNotification(
             h,
@@ -289,7 +289,8 @@ impl Wifi for Platform {
     }
     async fn connect(&self, rule: &WifiRule) -> Result<()> {
         let rule = rule.clone();
-        // Move the guard into the OS call: aborting the waiter cannot release it early.
+        // 把串行锁的所有权移进阻塞任务：即使等待方被取消，锁也只会在真正的
+        // WLAN 调用结束后释放，避免两个关联请求同时进入系统 API。
         let serial = self.connection.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || -> Result<()> {
             let _serial = serial;

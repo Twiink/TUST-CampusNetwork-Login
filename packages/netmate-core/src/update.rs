@@ -1,14 +1,13 @@
-//! Signed release metadata and streaming artifact verification.
+//! 签名发布元数据与流式产物校验。
 //!
-//! Trust chain:
-//! 1. the update index is fetched over HTTPS;
-//! 2. the selected [`Release`] fields are verified with the Ed25519 public key
-//!    compiled into the binary;
-//! 3. the artifact is streamed to disk and checked against the signed length
-//!    and SHA-256 digest before it is offered to the installer.
+//! 信任链分为三步：
+//! 1. 通过 HTTPS 获取更新索引；
+//! 2. 用编译进二进制的 Ed25519 公钥验证选中的 [`Release`] 字段；
+//! 3. 把安装包流式下载到磁盘，按签名中的长度和 SHA-256 校验后，才交给安装器。
 //!
-//! The private key is never part of a build. Only the release workflow has it,
-//! and only `tools/native/manifest.py` uses it to sign the index.
+//! 私钥永远不进入构建产物，只存在于发布工作流；只有
+//! `tools/native/manifest.py` 用它给索引签名。客户端即使拿到完整索引，
+//! 也无法伪造新的下载地址或替换安装包。
 
 use anyhow::{Result, bail};
 use base64::Engine;
@@ -19,7 +18,7 @@ use std::{
     path::Path,
 };
 
-/// One signed release entry for a single platform/architecture.
+/// 单个平台/架构的一条签名发布记录。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Release {
@@ -33,10 +32,10 @@ pub struct Release {
 }
 
 impl Release {
-    /// Canonical byte string covered by the signature.
+    /// 参与签名的规范字节串。
     ///
-    /// Field order and separators are part of the protocol; changing them
-    /// invalidates every previously published signature.
+    /// 字段顺序和换行分隔符属于协议的一部分，必须与
+    /// `tools/native/manifest.py` 完全一致；任何改动都会让已发布的签名全部失效。
     pub fn signed_message(&self) -> String {
         format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
@@ -44,11 +43,11 @@ impl Release {
         )
     }
 
-    /// Verifies the metadata signature and the constraints that are safe to
-    /// enforce before downloading anything.
+    /// 校验元数据签名，以及下载前就能判断的安全约束。
     ///
-    /// The URL must be HTTPS with no embedded credentials, the length must be
-    /// non-zero and bounded, and the platform/arch must match this binary.
+    /// URL 必须是 HTTPS 且不能内嵌用户名/密码；文件长度必须大于 0 且不超过
+    /// 128 MiB；平台和架构必须与当前二进制一致。这样可以在浪费流量下载之前
+    /// 拒绝指向其他平台或明显异常的更新。
     pub fn verify(&self, key: &str) -> Result<()> {
         use ed25519_dalek::{Signature, Verifier, VerifyingKey};
         let bytes = base64::engine::general_purpose::STANDARD.decode(key)?;
@@ -74,10 +73,10 @@ impl Release {
         Ok(())
     }
 
-    /// Verifies an already-downloaded artifact against the signed metadata.
+    /// 用签名元数据校验已经下载的安装包。
     ///
-    /// The file is hashed in 32 KiB chunks; a multi-hundred-megabyte artifact
-    /// is never loaded into memory.
+    /// 以 32 KiB 块计算 SHA-256，几百 MiB 的安装包也不需要整体载入内存。
+    /// 先比较长度可以尽早发现截断文件，再计算摘要确认内容未被替换。
     pub fn verify_file(&self, path: &Path) -> Result<()> {
         let mut file = std::fs::File::open(path)?;
         if file.metadata()?.len() != self.length {
@@ -98,11 +97,10 @@ impl Release {
         Ok(())
     }
 
-    /// Downloads to a `.partial` file, verifies it, then atomically renames it.
+    /// 下载到 `.partial` 文件，校验通过后再原子改名为正式文件。
     ///
-    /// A failed download removes the partial file. The declared length is
-    /// enforced while streaming, so a server cannot send more bytes than the
-    /// signed metadata promises.
+    /// 下载失败会删除临时文件，避免下次误用半成品。流式写入时持续检查声明
+    /// 长度，服务器无法借分块传输发送超过签名元数据允许的字节数。
     pub async fn download(&self, path: &Path, progress: impl Fn(u64)) -> Result<()> {
         let temp = path.with_extension("partial");
         let result = async {
@@ -144,11 +142,11 @@ impl Release {
     }
 }
 
-/// Fetches the update index and selects the newest compatible release.
+/// 获取更新索引并选出最新的兼容版本。
 ///
-/// A build without `NETMATE_UPDATE_ENDPOINT` or `NETMATE_UPDATE_PUBLIC_KEY` is
-/// intentionally not updatable: returning `Ok(None)` would hide a packaging
-/// mistake, so this reports an explicit error instead.
+/// 没有配置 `NETMATE_UPDATE_ENDPOINT` 或 `NETMATE_UPDATE_PUBLIC_KEY` 的构建
+/// 故意不允许更新：返回 `Ok(None)` 会掩盖打包错误，因此这里明确报错，
+/// 让发布流程尽早发现漏配。
 pub async fn check() -> Result<Option<Release>> {
     let endpoint = option_env!("NETMATE_UPDATE_ENDPOINT")
         .ok_or_else(|| anyhow::anyhow!("此构建尚未配置签名更新源"))?;
@@ -201,7 +199,10 @@ pub async fn check() -> Result<Option<Release>> {
     Ok(release)
 }
 
-/// Parses a strict `major.minor.patch` version, optionally prefixed with `v`.
+/// 解析 `major.minor.patch` 形式的版本号，并允许带前导 `v`。
+///
+/// 只接受三个十进制片段；缺段、多段、预发布后缀或非数字内容都返回 `None`，
+/// 从而在比较更新版本时不会把 `2.0`、`2.0.0-beta` 之类的字符串误判为正式版。
 fn version(v: &str) -> Option<(u32, u32, u32)> {
     let p: Vec<_> = v
         .trim_start_matches('v')

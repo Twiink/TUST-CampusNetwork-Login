@@ -1,81 +1,83 @@
-//! Versioned wire protocol shared by every desktop UI and the background agent.
+//! 桌面 UI 与后台代理共用的版本化通信协议。
 //!
-//! `VERSION` covers both the frame envelope and the meaning of the command
-//! payloads. Bump it whenever an old UI could misinterpret a new response.
-//! Commands intentionally use a tagged JSON object (`{"op": "...", "args": ...}`)
-//! so all four clients can construct requests without generated bindings.
+//! `VERSION` 同时约束帧信封和命令参数语义。只要旧版 UI 可能误解新版响应，
+//! 就必须提升版本，而不能依赖字段缺失或 `null` 做隐式兼容。
+//!
+//! 命令使用带标签的 JSON 对象（`{"op": "...", "args": ...}`），四端客户端
+//! 无需生成代码即可构造请求；代价是字段名和枚举值一旦发布就属于协议的一部分。
 
 use crate::journal::LogQuery;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Current protocol revision. A mismatch is rejected before any command runs.
+/// 当前协议版本。请求版本不一致时，后台会在执行命令前直接拒绝。
 pub const VERSION: u32 = 1;
 
-/// Hard limit for one frame; protects both sides from unbounded allocation.
+/// 单帧硬上限（2 MiB）。读取长度后、分配缓冲区前就会检查，防止恶意帧撑爆内存。
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 
-/// Commands accepted by the agent event loop.
+/// 后台代理支持的命令。
 ///
-/// Read-only commands (`Snapshot`, `Config`, `Logs`) must not start recovery.
-/// Commands that change configuration or authentication state are serialized
-/// by the loop, while long-running work (scan, logs, update) is moved to a
-/// bounded worker so the UI stays responsive.
+/// 只读命令（`Snapshot`、`Config`、`Logs`）不得触发恢复轮次；修改配置或认证
+/// 状态的命令由主循环串行处理，扫描、日志和更新等耗时操作则移到有并发上限的
+/// 工作线程，避免阻塞 UI 请求。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum Command {
-    /// Read the current snapshot without changing state.
+    /// 读取当前快照，不改变任何状态。
     Snapshot,
-    /// Tell the agent the UI process is ready; used by performance tests.
+    /// 通知后台“界面已经就绪”；性能脚本用它记录首帧时间。
     UiReady { pid: u32 },
-    /// Keep the connection open and push snapshots as they change.
+    /// 保持长连接，状态变化时由后台持续推送快照。
     Subscribe,
-    /// Read the redacted public configuration.
+    /// 读取已移除密码字段的公开配置。
     Config,
-    /// Apply a UI edit; the agent validates the revision and credentials.
+    /// 应用界面提交的配置草稿；后台负责校验版本、密码操作和字段合法性。
     SaveConfig(Value),
-    /// Scan nearby WiFi networks.
+    /// 扫描附近 WiFi；同一时间只允许一个扫描任务。
     Scan,
-    /// Associate with one configured WiFi rule.
+    /// 按指定规则关联 WiFi，不一定会立即触发门户认证。
     Connect { id: String },
-    /// Manually authenticate on the current network.
+    /// 在当前网络立即执行一次手动认证，并解除“暂停认证”状态。
     Login,
-    /// Log out and pause automatic authentication.
+    /// 注销当前门户会话，并暂停后续自动认证。
     Logout,
-    /// Restart recovery immediately.
+    /// 立即重新开始一轮恢复，不受冷却时间限制。
     Retry,
-    /// Cancel the current recovery job without quitting the agent.
+    /// 停止正在执行的恢复任务，但保留后台进程和托盘。
     StopRecovery,
-    /// Read a cursor-paginated log page.
+    /// 按游标读取一页日志。
     Logs(LogQuery),
-    /// Clear the journal and invalidate existing cursors.
+    /// 清空日志并递增 generation，使旧游标立即失效。
     ClearLogs,
-    /// Stream logs matching a query to a private file.
+    /// 按查询条件逐页导出日志到私有文件，避免一次性载入全部历史。
     ExportLogs { query: LogQuery, format: String },
-    /// Fetch and verify the signed update index.
+    /// 拉取更新索引并用编译期公钥验证签名。
     UpdateCheck,
-    /// Read download progress and the last error.
+    /// 读取下载进度、状态和最近一次错误。
     UpdateStatus,
-    /// Start downloading the selected release.
+    /// 开始下载已验证的更新产物。
     UpdateDownload,
-    /// Cancel an in-flight download.
+    /// 取消下载并删除 `.partial` 临时文件。
     UpdateCancel,
-    /// Verify and hand the downloaded artifact to the installer.
+    /// 再次校验文件长度/摘要后交给平台安装器。
     UpdateInstall,
-    /// Focus the window or start the UI process if it is not running.
+    /// 聚焦已有窗口；界面未运行时拉起新的 UI 进程。
     OpenUi,
-    /// OS network change hint; the agent re-reads the real snapshot.
+    /// 平台网络变化提示；后台收到后必须重新读取系统真实快照。
     NetworkChanged,
-    /// Suspend/resume hint from the platform integration.
+    /// 系统休眠/唤醒提示；休眠时取消当前恢复任务。
     SystemSuspend(bool),
-    /// The OS watcher is degraded; increase fallback polling while UI is open.
+    /// 系统事件监听不可用；界面可见时提高兜底轮询频率。
     MonitorDegraded,
-    /// Exit the agent after replying to the caller.
+    /// 回复调用方后完整退出后台。
     Quit,
 }
 
-/// One request frame. `id` is echoed by the agent so clients can correlate a
-/// reply, including on a subscription connection carrying many responses.
+/// 一次请求的完整信封。
+///
+/// `id` 会原样出现在响应中，用于把异步回复和请求配对；订阅连接会连续收到
+/// 多个响应，因此不能只依赖“下一条消息就是上一条的回复”。
 #[derive(Serialize, Deserialize)]
 pub struct Request {
     pub version: u32,
@@ -93,8 +95,10 @@ impl Request {
     }
 }
 
-/// One response frame. Only one of `result` and `error` is present; errors are
-/// already redacted by the agent and are safe to display directly.
+/// 一次响应的完整信封。
+///
+/// `result` 和 `error` 最多出现一个。错误文本在后台生成时已经脱敏，
+/// UI 可以安全地直接展示给用户，但不应把它当作可编程的错误码使用。
 #[derive(Serialize, Deserialize)]
 pub struct Response {
     pub version: u32,
