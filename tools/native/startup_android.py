@@ -12,6 +12,19 @@ import time
 
 
 def adb(*args):return subprocess.check_output(['adb',*args],text=True,stderr=subprocess.STDOUT)
+def stop_processes(package):
+    # `am start -S` 会把应用重新标记为已停止；随后启动的 UI 会补发一次
+    # BOOT_COMPLETED，额外拉起 `:network` 进程执行开机逻辑，污染冷启动样本。
+    # 直接停止进程不会制造这层与真实冷启动无关的广播干扰。
+    adb('shell','am','force-stop',package)
+    deadline=time.monotonic()+5
+    while time.monotonic()<deadline:
+        # `pidof` 在某些 Android 版本会把名称截断到 15 个字符；读取完整进程名，
+        # 确保 `:network` 也已退出，而不是只测 UI 进程的冷启动。
+        processes=adb('shell','ps','-A','-o','NAME=').splitlines()
+        if {package,f'{package}:network'}.isdisjoint(map(str.strip,processes)):return
+        time.sleep(.05)
+    raise RuntimeError('UI or network process is still alive; cold start evidence is invalid')
 def last_draw(package):
     lines=adb('logcat','-d','-t','1500','-s','ActivityTaskManager:I').splitlines()
     return next((line for line in reversed(lines)if f'Fully drawn {package}/'in line),None)
@@ -26,7 +39,8 @@ def main():
     times=[]
     for _ in range(args.runs):
         previous=last_draw(args.package)
-        output=adb('shell','am','start','-W','-S','-n',f'{args.package}/.MainActivity')
+        stop_processes(args.package)
+        output=adb('shell','am','start','-W','-n',f'{args.package}/.MainActivity')
         if 'Error:'in output:raise RuntimeError(output)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
