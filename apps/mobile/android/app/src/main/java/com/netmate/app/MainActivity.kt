@@ -52,6 +52,8 @@ class MainActivity : Activity() {
     private var bound=false
     private var visible=false
     private var fullyDrawn=false
+    /** 首帧之前只做绑定；前台服务在首帧绘制之后才启动，避免拖慢冷启动。 */
+    private var foregroundStarted=false
     private var generation=0
     private val handler=Handler(Looper.getMainLooper())
     private lateinit var content: FrameLayout
@@ -120,18 +122,19 @@ class MainActivity : Activity() {
         if(!visible||page!="设置")return
         call("update_state",silent=true){updateState=it as JSONObject;renderUpdate();if(updateState.str("state")=="downloading"){handler.removeCallbacks(this);handler.postDelayed(this,1000)}}
     }}
+    /** 配置请求迟迟不回来时，不能让前台服务一直不启动。 */
+    private val foregroundFallback=Runnable{if(visible)afterFirstFrame()}
     private val connection=object:ServiceConnection{
         override fun onServiceConnected(name:ComponentName,binder:IBinder){
             remote=INetwork.Stub.asInterface(binder)
             if(visible){
+                // 配置请求迟迟不回来时没有首帧可等，用超时兜底恢复前台服务，
+                // 否则一次临时的 Binder 失败会让自动认证在界面打开后仍然停止。
+                handler.postDelayed(foregroundFallback,5000)
                 call("config"){
                     config=it as JSONObject
                     render()
                     if(!fullyDrawn){fullyDrawn=true;markFullyDrawn()}
-                    // 首页首帧只需要公开配置，不需要立即拉取 WiFi 快照。
-                    // 快照涉及多次系统服务 Binder 调用，放到首帧之后再订阅，
-                    // 避免配置返回与首页绘制争用同一个网络进程。
-                    handler.post{if(visible)remote?.subscribe(events)}
                     if(config.optBoolean("autoUpdate",true)&&BuildConfig.UPDATE_ENDPOINT.isNotEmpty()){
                         call("update_check",silent=true){val latest=it as JSONObject;if(latest.has("version")){release=latest;updateMessage="新版本 ${latest.str("version")} 可用";renderUpdate()}}
                     }
@@ -185,14 +188,33 @@ class MainActivity : Activity() {
             override fun onDraw(){
                 if(sent)return
                 sent=true
-                content.post{content.viewTreeObserver.removeOnDrawListener(this);if(visible)reportFullyDrawn()}
+                // 等这一帧真正绘制完，再启动快照订阅和前台服务，两者都不再挡住首帧。
+                content.post{content.viewTreeObserver.removeOnDrawListener(this);if(visible){reportFullyDrawn();handler.post{if(visible)afterFirstFrame()}}}
             }
         }
         content.viewTreeObserver.addOnDrawListener(listener);content.invalidate()
     }
-    // Binding first queues NetworkService ahead of the foreground service's start work on the
-    // :network main thread, so the config reply that gates the first frame is not delayed.
-    override fun onStart(){super.onStart();visible=true;generation++;bound=bindService(Intent(this,NetworkService::class.java),connection,Context.BIND_AUTO_CREATE);try{startForegroundService(Intent(this,BackgroundService::class.java).setAction(BackgroundService.ACTION_START))}catch(e:Exception){feedback.text="后台服务未启动：${e.message}"}}
+    // `startForegroundService()` 是同步 Binder 调用，系统在应用 attach 期间会持有
+    // ActivityManager 锁；在首帧之前调用会被阻塞一秒以上。这里只绑定配置服务，
+    // 前台服务改由 afterFirstFrame() 在首帧之后启动。
+    override fun onStart(){super.onStart();visible=true;generation++;foregroundStarted=false;bound=bindService(Intent(this,NetworkService::class.java),connection,Context.BIND_AUTO_CREATE)}
+    /**
+     * 首帧之后才执行这些工作：
+     * - 订阅状态快照：收集快照需要多次系统服务 Binder 调用；
+     * - 启动前台服务：保证认证、网络监听和心跳在界面退到后台后继续运行。
+     *
+     * 首帧完成或配置超时都会调用，foregroundStarted 保证每次进入前台只启动一次；
+     * 后台服务自身也会在已运行时忽略重复的 START 请求。
+     */
+    private fun afterFirstFrame(){
+        if(!visible)return
+        handler.removeCallbacks(foregroundFallback)
+        remote?.subscribe(events)
+        if(foregroundStarted)return
+        foregroundStarted=true
+        try{startForegroundService(Intent(this,BackgroundService::class.java).setAction(BackgroundService.ACTION_START))}
+        catch(e:Exception){foregroundStarted=false;feedback.text="后台服务未启动：${e.message}"}
+    }
     override fun onStop(){
         // The toggle only animates during a switch; a switch still running ends at its final frame.
         findViewById<DayNightToggle>(R.id.appearance_toggle).stop()
@@ -201,7 +223,7 @@ class MainActivity : Activity() {
         // connection goes away; the service applies them even though no reply is shown.
         debounces.values.toList().forEach{handler.removeCallbacks(it);it.run()};debounces.clear()
         flushOnLeave()
-        visible=false;generation++;handler.removeCallbacksAndMessages(null)
+        visible=false;generation++;foregroundStarted=false;handler.removeCallbacksAndMessages(null)
         runCatching{remote?.unsubscribe(events)};if(bound)unbindService(connection);bound=false;remote=null
         clearPage();saving=false;inFlight=null;pending.clear();pendingRefresh=false;debounces.clear();scanning=false;updateBusy=false
         logAdapter?.items=emptyList();logAdapter=null;config=JSONObject();status=JSONObject();content.removeAllViews();super.onStop()
