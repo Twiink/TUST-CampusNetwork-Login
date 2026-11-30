@@ -3,7 +3,6 @@ package com.netmate.app.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import com.netmate.app.logging.NetMateLogs
 import com.netmate.app.auth.AutoAuthStore
 import com.netmate.app.auth.AutoAuthWorker
@@ -18,10 +17,12 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
             intent.action == "android.intent.action.QUICKBOOT_POWERON") {
 
-            NetMateLogs.log(context, "debug", "开机完成，检查后台服务配置", "boot")
-
-            // 自动认证的 JobScheduler 兜底不依赖开机自启开关，只要开启了自动认证就恢复
-            if (AutoAuthStore.profileOrNull(context)?.enabled == true) {
+            val enabled = AutoAuthStore.profileOrNull(context)?.enabled == true
+            if (enabled) {
+                // 只有真正启用了认证才写入开机恢复日志；NetMateLogs 会把 SQLite
+                // 初始化交给 journal 线程，不能在广播主线程中同步打开数据库。
+                NetMateLogs.log(context, "debug", "开机完成，恢复自动认证", "boot")
+                // 自动认证的 JobScheduler 兜底不依赖开机自启开关，只要开启了自动认证就恢复
                 AutoAuthWorker.schedule(context)
             }
 
@@ -42,8 +43,6 @@ class BootReceiver : BroadcastReceiver() {
                     // 部分系统/厂商限制开机拉起前台服务；此时由 JobScheduler 兜底，用户打开应用后服务会再次启动
                     NetMateLogs.log(context, "warn", "系统未允许开机启动后台服务，已保留周期任务兜底", "boot")
                 }
-            } else {
-                NetMateLogs.log(context, "debug", "开机自启已关闭", "boot")
             }
         }
     }

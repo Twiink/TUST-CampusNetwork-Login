@@ -213,34 +213,27 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         ])
         pageHost.setContentHuggingPriority(.init(1), for: .vertical)
         render(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        loadInitialConfig()
+        startSubscription()
     }
-    /// The agent may still be starting; the first config is retried until it answers, so the
-    /// window never stays on its loading state.
-    func loadInitialConfig(attempt: Int = 0) {
-        request("config", nil, { [weak self] value in
-            guard let self else { return }
-            self.configReceived(value, saved: false)
-            self.startSubscription()
-        }, failed: { [weak self] _ in
-            let delay = min(5.0, 0.5 * Double(attempt + 1))
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { self?.loadInitialConfig(attempt: attempt + 1) }
-        })
-    }
-
     func startSubscription() {
-        // A dedicated thread: the subscription blocks for the life of the window.
+        // 使用独立线程保留订阅。首次只读一次配置并立即订阅，订阅建立后后台
+        // 会推送快照；不再在首屏前串行请求一次重复的 snapshot。
         Thread.detachNewThread { [weak self] in
             var reconnecting = false
             while let self {
                 do {
-                    // The initial config request has bootstrapped the agent. On a restart,
-                    // request a fresh snapshot before subscribing to its new socket.
-                    let first = try self.client.request("snapshot")
-                    DispatchQueue.main.async { if let value = first as? JSON { self.applyState(value) } }
-                    // A restarted agent may hold a newer revision than the open form.
-                    if reconnecting, let fresh = try? self.client.request("config") {
-                        DispatchQueue.main.async { if !self.saving { self.configReceived(fresh, saved: false) } }
+                    // 重连后旧订阅已关闭，需要先取一次快照；配置也按 revision 重读。
+                    if reconnecting {
+                        let first = try self.client.request("snapshot")
+                        DispatchQueue.main.async { if let value = first as? JSON { self.applyState(value) } }
+                        // 配置和快照分别按各自 revision 重读，避免覆盖尚未保存的表单。
+                        if let fresh = try? self.client.request("config") {
+                            DispatchQueue.main.async { if !self.saving { self.configReceived(fresh, saved: false) } }
+                        }
+                    } else {
+                        // 初次启动先取配置以驱动首帧；紧随其后的订阅会自带状态快照。
+                        let initial = try self.client.request("config")
+                        DispatchQueue.main.async { self.configReceived(initial, saved: false) }
                     }
                     reconnecting = true
                     try self.client.subscribe { value in DispatchQueue.main.async { self.applyState(value) } }
@@ -322,13 +315,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
             drafts = drafts.filter { key, _ in !prefixes.contains { key.hasPrefix($0) } }
             feedback.stringValue = "配置已保存并生效"
         }
-        flush()
-        if page == "运行状态" && renderedPage == page { refreshHome() } else if page != "日志" { render() }
         if !readySent {
             readySent = true
+            // 在当前主线程事件中同步完成配置页面构建、布局和显示，再通知后台
+            // 写入采样标记；不能仅把 `ui_ready` 异步排队，就假定 AppKit 已完成本帧。
+            render()
+            window.layoutIfNeeded()
             window.displayIfNeeded()
             request("ui_ready", ["pid": ProcessInfo.processInfo.processIdentifier])
+            return
         }
+        // 后续配置响应和快照分别更新对应状态。首页以内容签名决定重建或
+        // 原地更新，避免高频网络指标变化反复移除并创建整棵视图树。
+        flush()
+        if page == "运行状态" && renderedPage == page { refreshHome() } else if page != "日志" { render() }
     }
     func go(_ name: String) { page = name; render() }
 

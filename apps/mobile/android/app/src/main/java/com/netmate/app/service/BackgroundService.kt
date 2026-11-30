@@ -145,7 +145,7 @@ class BackgroundService : Service() {
         // Each app start re-sends START; the network watch and heartbeat are already live.
         if (isRunning) return START_STICKY
         isRunning = true
-        com.netmate.app.logging.NetMateLogs.log(this, "info", "后台服务已启动", "service")
+        AutoAuthEngine.runConnection { com.netmate.app.logging.NetMateLogs.log(this, "info", "后台服务已启动", "service") }
 
         startNetworkWatch()
         scheduleHeartbeat()

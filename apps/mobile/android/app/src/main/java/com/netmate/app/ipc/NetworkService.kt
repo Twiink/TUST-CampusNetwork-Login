@@ -32,11 +32,21 @@ class NetworkService : Service() {
     private val logListener: (JSONObject) -> Unit = { logRevision.incrementAndGet(); publish() }
     private val listeners = RemoteCallbackList<IEvents>()
     private val config by lazy { Configuration(this) }
-    private lateinit var updater: NativeUpdater
+    private val updater by lazy { NativeUpdater(this) }
     private val stateListener: (JSONObject) -> Unit = { publish() }
     private val resultListener: (AutoAuthResult) -> Unit = { publish() }
     private val progressListener: (JSONObject) -> Unit = { publish() }
-    override fun onCreate() { super.onCreate(); NetMateLogs.initialize(this); NetMateLogs.listeners.add(logListener); updater=NativeUpdater(this); AutoAuthEngine.statusListeners.add(stateListener); AutoAuthEngine.addListener(resultListener); ReconnectEvents.listeners.add(progressListener) }
+    override fun onCreate() {
+        super.onCreate()
+        // 更新器只在用户真正操作更新时创建，避免启动时构造与首屏无关的状态。
+        // 日志数据库交给独立的 journal 线程初始化；此处同步打开 SQLite 会阻塞
+        // Activity 正在等待的配置 Binder 请求。
+        NetMateLogs.listeners.add(logListener)
+        NetMateLogs.initialize(this)
+        AutoAuthEngine.statusListeners.add(stateListener)
+        AutoAuthEngine.addListener(resultListener)
+        ReconnectEvents.listeners.add(progressListener)
+    }
     private fun snapshot(): JSONObject {
         val w=WifiEnvironment.snapshot(this)
         return AutoAuthEngine.snapshot(this,w).put("version",1).put("logRevision",logRevision.get()).put("progress",ReconnectEvents.latest).put("network",JSONObject().put("ssid",w.ssid).put("bssid",w.bssid).put("ipv4",w.ipv4).put("ipv6",w.ipv6).put("security",w.security).put("signal",w.signal).put("frequency",w.frequency).put("channel",WifiFacts.channel(w.frequency ?: 0)).put("linkSpeed",w.linkSpeed).put("gateway",w.gateway).put("dns",JSONArray(w.dns)))
@@ -56,8 +66,8 @@ class NetworkService : Service() {
         }
         override fun subscribe(callback:IEvents){
             listeners.register(callback)
-            // Snapshot collection involves system services. Never hold the UI's
-            // Binder caller while collecting it, and let config requests run first.
+            // 快照收集涉及多次系统服务调用。即使 AIDL 声明为 oneway，也不要在
+            // Binder 接收线程上直接执行；排入命令线程可让首屏配置请求先完成。
             try{worker.execute{if(listeners.registeredCallbackCount>0)runCatching{callback.changed(snapshot().toString())}}}
             catch(_:RejectedExecutionException){listeners.unregister(callback)}
         }

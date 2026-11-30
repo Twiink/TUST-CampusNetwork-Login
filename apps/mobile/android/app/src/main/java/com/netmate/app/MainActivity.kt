@@ -128,7 +128,10 @@ class MainActivity : Activity() {
                     config=it as JSONObject
                     render()
                     if(!fullyDrawn){fullyDrawn=true;markFullyDrawn()}
-                    remote?.subscribe(events)
+                    // 首页首帧只需要公开配置，不需要立即拉取 WiFi 快照。
+                    // 快照涉及多次系统服务 Binder 调用，放到首帧之后再订阅，
+                    // 避免配置返回与首页绘制争用同一个网络进程。
+                    handler.post{if(visible)remote?.subscribe(events)}
                     if(config.optBoolean("autoUpdate",true)&&BuildConfig.UPDATE_ENDPOINT.isNotEmpty()){
                         call("update_check",silent=true){val latest=it as JSONObject;if(latest.has("version")){release=latest;updateMessage="新版本 ${latest.str("version")} 可用";renderUpdate()}}
                     }
