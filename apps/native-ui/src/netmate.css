@@ -1,62 +1,13 @@
 /* NetMate「校园一卡通」. Visual authority: design/netmate-card.html (2026-10-31).
-   Colours are GTK CSS custom properties (GTK 4.16+), set on the window and swapped by `.dark`.
+   Colour tokens are expanded by `render_stylesheet` in linux.rs for light/dark
+   so the sheet remains compatible with GTK 4.10+ (no GTK 4.16 CSS custom properties required).
    The day/night switch is drawn by Cairo in linux.rs and is not part of this sheet. */
 window.netmate {
-  --ground: #ecebe6;
-  --field: #f6f5f1;
-  --line: #d6d4cd;
-  --ink: #1d2329;
-  --text: #1d2329;
-  --text-2: #5c636a;
-  --faint: #b5b2aa;
-  --gold: #c9a24a;
-  --gold-text: #87661c;
-  --gold-soft: rgba(201, 162, 74, 0.18);
-  --ok: #2f7d5b;
-  --warn: #9a5f0c;
-  --bad: #b8372b;
-  --rail: #1d2329;
-  --rail-2: #2b333b;
-  --rail-text: #e8e6df;
-  --rail-text-2: #9aa1a7;
-  --face-a: #26313b;
-  --face-b: #1a2128;
-  --face-text: #f1efe8;
-  --face-text-2: #a9afb5;
-  --deck-1: #cfcdc6;
-  --deck-2: #dddbd5;
-  --primary: #1d2329;
-  --on-primary: #ffffff;
-  --popover-shadow: rgba(29, 35, 41, 0.18);
   color: var(--text);
   background-color: var(--ground);
   font-family: 'Noto Sans CJK SC', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
   font-size: 14px;
   transition: background-color 0.3s ease;
-}
-window.netmate.dark {
-  --ground: #14181c;
-  --field: #1b2026;
-  --line: #2a3138;
-  --ink: #e8e6df;
-  --text: #e8e6df;
-  --text-2: #9aa1a7;
-  --faint: #3a434c;
-  --gold: #d9b85e;
-  --gold-text: #d9b85e;
-  --gold-soft: rgba(217, 184, 94, 0.16);
-  --ok: #5cc795;
-  --warn: #e8a94e;
-  --bad: #f07b6e;
-  --rail: #0d1013;
-  --rail-2: #1d2329;
-  --face-a: #323d47;
-  --face-b: #232a32;
-  --deck-1: #262c33;
-  --deck-2: #1f252b;
-  --primary: #d9b85e;
-  --on-primary: #1a1606;
-  --popover-shadow: rgba(0, 0, 0, 0.5);
 }
 .netmate selection {
   color: #1a1606;

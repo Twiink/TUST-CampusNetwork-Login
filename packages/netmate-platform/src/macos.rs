@@ -8,9 +8,7 @@
 //! 新版 macOS 读取 SSID 需要定位服务授权。`scan_wifi` 的错误信息会明确提示
 //! 检查该权限，而不是返回难以排查的通用失败。
 use crate::{Error, NativeNetworkInfo, NativeWifiInfo, Result};
-use objc2::msg_send;
-use objc2::runtime::AnyObject;
-use objc2_core_wlan::{CWSecurity, CWWiFiClient};
+use objc2_core_wlan::{CWChannelBand, CWSecurity, CWWiFiClient};
 use std::collections::HashMap;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -74,20 +72,28 @@ const RTAX_GATEWAY: i32 = 1;
 const RTA_DST: i32 = 1;
 const RTA_GATEWAY: i32 = 0x2;
 
-fn nsstring_to_string(value: *mut AnyObject) -> Option<String> {
-    if value.is_null() {
-        return None;
-    }
-    unsafe {
-        let utf8: *const i8 = msg_send![value, UTF8String];
-        if utf8.is_null() {
-            return None;
-        }
-        Some(
-            std::ffi::CStr::from_ptr(utf8)
-                .to_string_lossy()
-                .into_owned(),
-        )
+fn channel_to_frequency(channel: i32, band: CWChannelBand) -> Option<i32> {
+    match band {
+        CWChannelBand::Band2GHz => match channel {
+            1..=13 => Some(2407 + channel * 5),
+            14 => Some(2484),
+            _ => None,
+        },
+        CWChannelBand::Band5GHz => match channel {
+            1..=200 => Some(5000 + channel * 5),
+            _ => None,
+        },
+        CWChannelBand::Band6GHz => match channel {
+            2 => Some(5935),
+            1..=233 => Some(5950 + channel * 5),
+            _ => None,
+        },
+        _ => match channel {
+            1..=13 => Some(2407 + channel * 5),
+            14 => Some(2484),
+            32..=177 => Some(5000 + channel * 5),
+            _ => None,
+        },
     }
 }
 
@@ -112,43 +118,32 @@ fn security_name(security: CWSecurity) -> &'static str {
 pub fn current_wifi() -> Option<NativeWifiInfo> {
     unsafe {
         let client = CWWiFiClient::sharedWiFiClient();
-        let interface_ref = client.interface()?;
-        let interface: *mut AnyObject = std::ptr::from_ref(&*interface_ref)
-            .cast::<AnyObject>()
-            .cast_mut();
+        let interface = client.interface()?;
 
-        let ssid_obj: *mut AnyObject = msg_send![interface, ssid];
-        let ssid = nsstring_to_string(ssid_obj)?;
+        let ssid = interface.ssid()?.to_string();
         if ssid.is_empty() {
             return None;
         }
 
-        let rssi: i32 = msg_send![interface, rssiValue];
-        let channel: *mut AnyObject = msg_send![interface, wlanChannel];
-        let frequency: i32 = if channel.is_null() {
-            0
-        } else {
-            msg_send![channel, channelFrequency]
-        };
-        let channel_number: i32 = if channel.is_null() {
-            0
-        } else {
-            msg_send![channel, channelNumber]
-        };
-        let bssid_obj: *mut AnyObject = msg_send![interface, bssid];
-        let security = interface_ref.security();
+        let rssi = i32::try_from(interface.rssiValue()).ok();
+        let (channel, frequency) = interface
+            .wlanChannel()
+            .map(|ch| {
+                let number = i32::try_from(ch.channelNumber()).ok().filter(|n| *n > 0);
+                let freq = number.and_then(|n| channel_to_frequency(n, ch.channelBand()));
+                (number, freq)
+            })
+            .unwrap_or((None, None));
+        let bssid = interface.bssid().map(|value| value.to_string());
+        let security = interface.security();
 
         Some(NativeWifiInfo {
             ssid: Some(ssid),
-            bssid: nsstring_to_string(bssid_obj),
-            rssi: Some(rssi),
+            bssid,
+            rssi,
             link_speed: None,
-            channel: if channel_number > 0 {
-                Some(channel_number)
-            } else {
-                None
-            },
-            frequency: if frequency > 0 { Some(frequency) } else { None },
+            channel,
+            frequency,
             security: Some(security_name(security).into()),
         })
     }
@@ -631,5 +626,29 @@ mod tests {
         .concat();
 
         assert_eq!(parse_default_gateway(&bytes), None);
+    }
+
+    #[test]
+    fn converts_corewlan_channel_and_band_to_frequency() {
+        assert_eq!(channel_to_frequency(1, CWChannelBand::Band2GHz), Some(2412));
+        assert_eq!(channel_to_frequency(6, CWChannelBand::Band2GHz), Some(2437));
+        assert_eq!(
+            channel_to_frequency(14, CWChannelBand::Band2GHz),
+            Some(2484)
+        );
+        assert_eq!(
+            channel_to_frequency(36, CWChannelBand::Band5GHz),
+            Some(5180)
+        );
+        assert_eq!(
+            channel_to_frequency(149, CWChannelBand::Band5GHz),
+            Some(5745)
+        );
+        assert_eq!(channel_to_frequency(2, CWChannelBand::Band6GHz), Some(5935));
+        assert_eq!(
+            channel_to_frequency(37, CWChannelBand::Band6GHz),
+            Some(6135)
+        );
+        assert_eq!(channel_to_frequency(0, CWChannelBand::Band2GHz), None);
     }
 }

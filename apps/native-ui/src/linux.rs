@@ -78,17 +78,17 @@ pub fn run() {
             .default_height(820)
             .build();
         window.add_css_class("netmate");
+        let dark = crate::theme::saved_dark().unwrap_or_else(|| {
+            gtk::Settings::default()
+                .is_some_and(|settings| settings.is_gtk_application_prefer_dark_theme())
+        });
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(include_str!("netmate.css"));
+        provider.load_from_data(&render_stylesheet(dark));
         gtk::style_context_add_provider_for_display(
             &gtk::prelude::WidgetExt::display(&window),
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-        let dark = crate::theme::saved_dark().unwrap_or_else(|| {
-            gtk::Settings::default()
-                .is_some_and(|settings| settings.is_gtk_application_prefer_dark_theme())
-        });
         if dark {
             window.add_css_class("dark");
         }
@@ -239,9 +239,11 @@ pub fn run() {
         theme_accessibility(&appearance, dark);
         let weak = Rc::downgrade(&state);
         let area = drawing.downgrade();
+        let css_provider = provider.clone();
         appearance.connect_toggled(move |toggle| {
             let Some(ui) = weak.upgrade() else { return };
             let dark = toggle.is_active();
+            css_provider.load_from_data(&render_stylesheet(dark));
             let ui = ui.borrow();
             if dark {
                 ui.window.add_css_class("dark");
@@ -3645,5 +3647,68 @@ fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
     ) && state.borrow().page == "关于"
     {
         update_view(state);
+    }
+}
+
+/// 将 `netmate.css` 中的颜色 token 展开为具体色值，避免依赖 GTK 4.16+ 的
+/// CSS custom properties，从而兼容 Ubuntu 24.04 LTS、Debian 13、Fedora 等 GTK 4.10+ 环境。
+fn render_stylesheet(dark: bool) -> String {
+    const TOKENS: [(&str, &str, &str); 26] = [
+        ("var(--ground)", "#ecebe6", "#14181c"),
+        ("var(--field)", "#f6f5f1", "#1b2026"),
+        ("var(--line)", "#d6d4cd", "#2a3138"),
+        ("var(--ink)", "#1d2329", "#e8e6df"),
+        ("var(--text)", "#1d2329", "#e8e6df"),
+        ("var(--text-2)", "#5c636a", "#9aa1a7"),
+        ("var(--faint)", "#b5b2aa", "#3a434c"),
+        ("var(--gold)", "#c9a24a", "#d9b85e"),
+        ("var(--gold-text)", "#87661c", "#d9b85e"),
+        (
+            "var(--gold-soft)",
+            "rgba(201, 162, 74, 0.18)",
+            "rgba(217, 184, 94, 0.16)",
+        ),
+        ("var(--ok)", "#2f7d5b", "#5cc795"),
+        ("var(--warn)", "#9a5f0c", "#e8a94e"),
+        ("var(--bad)", "#b8372b", "#f07b6e"),
+        ("var(--rail)", "#1d2329", "#0d1013"),
+        ("var(--rail-2)", "#2b333b", "#1d2329"),
+        ("var(--rail-text)", "#e8e6df", "#e8e6df"),
+        ("var(--rail-text-2)", "#9aa1a7", "#9aa1a7"),
+        ("var(--face-a)", "#26313b", "#323d47"),
+        ("var(--face-b)", "#1a2128", "#232a32"),
+        ("var(--face-text)", "#f1efe8", "#f1efe8"),
+        ("var(--face-text-2)", "#a9afb5", "#a9afb5"),
+        ("var(--deck-1)", "#cfcdc6", "#262c33"),
+        ("var(--deck-2)", "#dddbd5", "#1f252b"),
+        ("var(--primary)", "#1d2329", "#d9b85e"),
+        ("var(--on-primary)", "#ffffff", "#1a1606"),
+        (
+            "var(--popover-shadow)",
+            "rgba(29, 35, 41, 0.18)",
+            "rgba(0, 0, 0, 0.5)",
+        ),
+    ];
+    let mut css = include_str!("netmate.css").to_string();
+    for (token, light_value, dark_value) in TOKENS {
+        css = css.replace(token, if dark { dark_value } else { light_value });
+    }
+    css
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_stylesheet;
+
+    #[test]
+    fn stylesheet_resolves_all_tokens_for_gtk4_compat() {
+        for (dark, expected_ground) in [(false, "#ecebe6"), (true, "#14181c")] {
+            let css = render_stylesheet(dark);
+            assert!(
+                !css.contains("var(--"),
+                "rendered CSS (dark={dark}) still contains unresolved var(--)"
+            );
+            assert!(css.contains(&format!("background-color: {expected_ground};")));
+        }
     }
 }

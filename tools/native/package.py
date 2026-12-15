@@ -69,14 +69,14 @@ def main():
             (applications / 'netmate.desktop').write_text('[Desktop Entry]\nType=Application\nName=NetMate\nExec=/usr/lib/netmate-native/netmate-ui\nIcon=network-wireless\nCategories=Network;\nStartupNotify=true\n')
             if kind == 'deb':
                 control = stage / 'DEBIAN'; control.mkdir()
-                (control / 'control').write_text(f'Package: netmate-native\nVersion: {VERSION}\nArchitecture: {"arm64" if arch == "arm64" else "amd64"}\nMaintainer: Twiink <Twiink@users.noreply.github.com>\nDepends: libgtk-4-1 (>= 4.16), libdbus-1-3, network-manager, xdg-utils\nSection: net\nPriority: optional\nDescription: NetMate native WiFi and campus authentication manager\n')
+                (control / 'control').write_text(f'Package: netmate-native\nVersion: {VERSION}\nArchitecture: {"arm64" if arch == "arm64" else "amd64"}\nMaintainer: Twiink <Twiink@users.noreply.github.com>\nDepends: libgtk-4-1 (>= 4.10), libdbus-1-3, network-manager, xdg-utils\nSection: net\nPriority: optional\nDescription: NetMate native WiFi and campus authentication manager\n')
                 run('dpkg-deb', '--root-owner-group', '--build', stage, output / f'NetMate-{VERSION}-linux-{arch}.deb')
             else:
                 top = stage / 'rpmbuild'
                 for name in ('BUILD', 'BUILDROOT', 'RPMS', 'SOURCES', 'SPECS', 'SRPMS'):
                     (top / name).mkdir(parents=True)
                 spec = top / 'SPECS/netmate.spec'
-                spec.write_text(f'Name: netmate-native\nVersion: {VERSION}\nRelease: 1\nSummary: Native WiFi and campus authentication manager\nLicense: ISC\nRequires: gtk4 >= 4.16, NetworkManager, xdg-utils\n\n%description\nNetMate native desktop application.\n\n%install\nmkdir -p %{{buildroot}}/usr\ncp -a "{stage}/usr/." %{{buildroot}}/usr/\n\n%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/share/applications/netmate.desktop\n')
+                spec.write_text(f'Name: netmate-native\nVersion: {VERSION}\nRelease: 1\nSummary: Native WiFi and campus authentication manager\nLicense: ISC\nRequires: gtk4 >= 4.10, NetworkManager, xdg-utils\n\n%description\nNetMate native desktop application.\n\n%install\nmkdir -p %{{buildroot}}/usr\ncp -a "{stage}/usr/." %{{buildroot}}/usr/\n\n%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/share/applications/netmate.desktop\n')
                 run('rpmbuild', '--define', f'_topdir {top}', '-bb', spec)
                 for file in (top / 'RPMS').rglob('*.rpm'):
                     shutil.copy2(file, output / f'NetMate-{VERSION}-linux-{arch}.rpm')
@@ -123,7 +123,7 @@ SectionEnd
             for name in ('netmate-ui', 'netmate-host'):
                 shutil.copy2(ROOT / 'apps/macos/.build/release' / name, executables / name)
             with (app / 'Contents/Info.plist').open('wb') as file:
-                plistlib.dump({'CFBundleName': 'NetMate', 'CFBundleDisplayName': 'NetMate', 'CFBundleIdentifier': 'com.netmate.native', 'CFBundleExecutable': 'netmate-ui', 'CFBundleVersion': VERSION, 'CFBundleShortVersionString': VERSION, 'LSMinimumSystemVersion': '27.0', 'NSLocationWhenInUseUsageDescription': '读取 WiFi 名称以应用对应的连接和认证规则', 'NSHighResolutionCapable': True}, file)
+                plistlib.dump({'CFBundleName': 'NetMate', 'CFBundleDisplayName': 'NetMate', 'CFBundleIdentifier': 'com.netmate.native', 'CFBundlePackageType': 'APPL', 'CFBundleExecutable': 'netmate-ui', 'CFBundleVersion': VERSION, 'CFBundleShortVersionString': VERSION, 'LSMinimumSystemVersion': '12.0', 'NSLocationWhenInUseUsageDescription': '读取 WiFi 名称以应用对应的连接和认证规则', 'NSHighResolutionCapable': True}, file)
             entitlements = ROOT / 'apps/macos/NetMate.entitlements'
             identity = os.environ.get('APPLE_SIGNING_IDENTITY', '-')
             for file in executables.iterdir():
@@ -132,14 +132,13 @@ SectionEnd
                 flags = ['--entitlements', entitlements] if file.name == 'netmate-host' and identity != '-' else []
                 run('codesign', '--force', '--options', 'runtime', *flags, '--sign', identity, file)
             run('codesign', '--force', '--sign', identity, app)
-            run('ditto', '-c', '-k', '--keepParent', app, output / f'NetMate-{VERSION}-macos-arm64.zip')
-            # macOS 27 的原生磁盘镜像命令接收“源文件夹 + 输出镜像”。把
-            # Applications 链接和应用一起放在卷根目录，用户打开 dmg 后可以
-            # 直接拖拽安装，不需要再进入二级目录寻找 .app。
+            run('ditto', '-c', '-k', '--keepParent', app, output / f'NetMate-{VERSION}-macos-{arch}.zip')
+            # 使用全版本 macOS 通用的 hdiutil 创建压缩 DMG。把 Applications
+            # 链接和应用一起放在卷根目录，用户打开 dmg 后可以直接拖拽安装。
             (stage / 'Applications').symlink_to('/Applications')
-            image = output / f'NetMate-{VERSION}-macos-arm64.dmg'
+            image = output / f'NetMate-{VERSION}-macos-{arch}.dmg'
             image.unlink(missing_ok=True)
-            run('diskutil', 'image', 'create', 'from', '--volumeName', 'NetMate', '--format', 'UDZO', stage, image)
+            run('hdiutil', 'create', '-volname', 'NetMate', '-srcfolder', stage, '-ov', '-format', 'UDZO', image)
     for file in sorted(output.glob('*')):
         if file.is_file():
             size = file.stat().st_size

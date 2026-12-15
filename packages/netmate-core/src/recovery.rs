@@ -107,13 +107,10 @@ impl<P: Wifi> Recovery<P> {
         let n = &self.state.network;
         let previously_online = self.state.internet_reachable;
 
-        // 显式规则优先。未配置的网络才使用校园网启发式：SSID 以 TUST 或
-        // CU_TUST 开头，且拿到 10/8 地址，才假定需要门户认证。
+        // 显式规则优先（BSSID/安全类型更具体的优先）。未配置的网络才使用校园网
+        // 启发式：SSID 以 TUST 或 CU_TUST 开头，且拿到 10/8 地址，才假定需要门户认证。
         self.state.requires_auth = self
-            .config
-            .wifi_rules
-            .iter()
-            .find(|w| n.matches(w))
+            .best_matching_rule(n)
             .map(|w| w.requires_auth)
             .unwrap_or_else(|| {
                 n.ssid.as_ref().is_some_and(|s| {
@@ -197,13 +194,7 @@ impl<P: Wifi> Recovery<P> {
                 return Ok(());
             }
         }
-        let current = self
-            .config
-            .wifi_rules
-            .iter()
-            .filter(|w| self.state.network.matches(w))
-            .max_by_key(|w| usize::from(w.bssid.is_some()) + usize::from(w.security.is_some()))
-            .cloned();
+        let current = self.best_matching_rule(&self.state.network).cloned();
 
         // 只有拿到真实地址的未知校园网才自动建规则。这样首次使用可以少一步
         // 手动配置，又不会为“只关联了一半”的网络留下无效规则。
@@ -235,13 +226,7 @@ impl<P: Wifi> Recovery<P> {
                 self.config.wifi_rules.push(rule);
             }
         }
-        let current = self
-            .config
-            .wifi_rules
-            .iter()
-            .filter(|w| self.state.network.matches(w))
-            .max_by_key(|w| usize::from(w.bssid.is_some()) + usize::from(w.security.is_some()))
-            .cloned();
+        let current = self.best_matching_rule(&self.state.network).cloned();
         let current_id = current
             .as_ref()
             .map(|w| w.id.clone())
@@ -370,13 +355,18 @@ impl<P: Wifi> Recovery<P> {
                 if !self.same_network(&identity, &publish).await? {
                     return Ok(());
                 }
-                if candidate.requires_auth && !online && !self.state.authenticated {
+                let mut just_authenticated = false;
+                if candidate.requires_auth && !online {
                     if self.config.settings.auto_auth_paused {
                         self.state.phase = "paused".into();
                         self.state.message = "自动认证已暂停".into();
                         publish(&self.state);
                         return Ok(());
                     }
+                    // 互联网不可达说明旧门户会话已过期、被踢下线，或尚未认证；
+                    // 必须清除陈旧标记并重新认证，不能被旧的 authenticated 阻断。
+                    self.state.authenticated = false;
+                    self.session = None;
                     self.state.phase = "authenticating".into();
                     publish(&self.state);
                     // 账号严格按用户关联顺序尝试；只有完全没有关联账号时，
@@ -411,6 +401,7 @@ impl<P: Wifi> Recovery<P> {
                         match outcome {
                             Ok(message) => {
                                 self.state.authenticated = true;
+                                just_authenticated = true;
                                 self.session =
                                     Some((self.state.network.key(), account.server_url.clone()));
                                 self.state.message = message;
@@ -420,23 +411,11 @@ impl<P: Wifi> Recovery<P> {
                         }
                     }
                 }
-                self.state.phase = "verifying".into();
-                publish(&self.state);
-                // 刚登录成功只确认一次：门户响应本身就是权威结果，过快再探测
-                // 可能撞上策略路由尚未生效。已经认证过的网络则使用心跳阈值，
-                // 避免一次临时探测失败就清掉有效会话。
-                let confirmations = if candidate.requires_auth && !self.state.authenticated {
-                    1
-                } else {
-                    self.config.settings.heartbeat_failure_threshold
-                };
-                for check in 0..confirmations {
-                    if check > 0 {
-                        tokio::time::sleep(Duration::from_secs(
-                            self.config.settings.heartbeat_interval_seconds,
-                        ))
-                        .await;
-                    }
+                if !online && (!candidate.requires_auth || just_authenticated) {
+                    self.state.phase = "verifying".into();
+                    publish(&self.state);
+                    // 刚登录成功或刚关联免认证网络后只确认一次：门户响应本身已确认
+                    // 放行，避免按心跳周期长睡眠卡死恢复流程；心跳防抖已在轮次入口处理。
                     if !self.same_network(&identity, &publish).await? {
                         return Ok(());
                     }
@@ -446,9 +425,6 @@ impl<P: Wifi> Recovery<P> {
                     }
                     self.state.internet_reachable = online;
                     publish(&self.state);
-                    if online {
-                        break;
-                    }
                 }
                 if online {
                     self.state.phase = "online".into();
@@ -458,7 +434,7 @@ impl<P: Wifi> Recovery<P> {
                     publish(&self.state);
                     return Ok(());
                 }
-                if self.state.authenticated {
+                if just_authenticated {
                     // 明确区分“门户接受了账号”和“互联网真的可达”。这是强制
                     // 门户最常见的故障之一，必须原样展示给用户，不能报成成功。
                     reason = "门户已认证，但互联网不可达".into();
@@ -488,6 +464,15 @@ impl<P: Wifi> Recovery<P> {
         }
         publish(&self.state);
         Ok(())
+    }
+
+    /// 按精确度选择最匹配的 WiFi 规则（BSSID/安全类型更具体的优先）。
+    fn best_matching_rule(&self, network: &Network) -> Option<&WifiRule> {
+        self.config
+            .wifi_rules
+            .iter()
+            .filter(|w| network.matches(w))
+            .max_by_key(|w| usize::from(w.bssid.is_some()) + usize::from(w.security.is_some()))
     }
 
     /// 在 await 之后重新读取网络，并在身份变化时作废本轮。
@@ -552,16 +537,24 @@ mod tests {
                 let n = stream.read(&mut b).await.unwrap();
                 let login = String::from_utf8_lossy(&b[..n]).contains("/portal/login");
                 let online = fake.network.lock().unwrap().ssid.as_deref() == Some(&online_ssid);
-                let response = if login {
+                let body = if login {
                     if portal_ok {
-                        "HTTP/1.1 200 OK\r\nContent-Length: 23\r\nConnection: close\r\n\r\ncb({\"status\":1,\"msg\":\"\"})"
+                        "cb({\"status\":1,\"msg\":\"\"})"
                     } else {
-                        "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\ncb({\"status\":0})"
+                        "cb({\"status\":0})"
                     }
-                } else if online {
-                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
                 } else {
-                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ""
+                };
+                let response = if login {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else if online {
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
                 };
                 let _ = stream.write_all(response.as_bytes()).await;
             }
@@ -838,6 +831,209 @@ mod tests {
             engine.state.failures[0].reason,
             "门户已认证，但互联网不可达"
         );
+        server.abort();
+    }
+    #[tokio::test]
+    async fn session_expiry_on_same_network_reauthenticates() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let p = fake();
+        let net = Network {
+            enabled: true,
+            ssid: Some("campus".into()),
+            bssid: Some("00:11:22:33:44:55".into()),
+            ipv4: Some("127.0.0.1".into()),
+            ..Network::default()
+        };
+        *p.network.lock().unwrap() = net.clone();
+
+        let online_flag = Arc::new(AtomicBool::new(false));
+        let login_hits = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let srv_online = online_flag.clone();
+        let srv_hits = login_hits.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = [0; 4096];
+                let size = stream.read(&mut bytes).await.unwrap();
+                let req = String::from_utf8_lossy(&bytes[..size]);
+                let response = if req.contains("/portal/login") {
+                    srv_hits.fetch_add(1, Ordering::SeqCst);
+                    srv_online.store(true, Ordering::SeqCst);
+                    let body = "cb({\"status\":1,\"msg\":\"\"})";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else if srv_online.load(Ordering::SeqCst) {
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let mut config = Config::default();
+        config.settings.heartbeat_failure_threshold = 1;
+        config.accounts = vec![Account {
+            id: "acc".into(),
+            username: "student".into(),
+            password: "secret".into(),
+            server_url: url.clone(),
+            ..Account::default()
+        }];
+        config.current_account_id = Some("acc".into());
+        config.wifi_rules = vec![WifiRule {
+            requires_auth: true,
+            ..wifi("campus", 1)
+        }];
+
+        // 模拟此前已经在同一网络认证成功，现在会话过期/被踢下线但 WiFi 未断开
+        let initial = Snapshot {
+            network: net.clone(),
+            authenticated: true,
+            internet_reachable: true,
+            has_connected: true,
+            ..Snapshot::default()
+        };
+        let mut engine = Recovery::new(p.clone(), config.clone(), initial);
+        engine.probes = vec![url.clone()];
+        engine.run(Trigger::Check, |_| {}).await.unwrap();
+        assert_eq!(login_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.state.phase, "online");
+        assert!(engine.state.authenticated);
+        assert!(engine.state.internet_reachable);
+
+        // 再次被踢下线时，手动 Trigger::Login 也必须重新认证
+        online_flag.store(false, Ordering::SeqCst);
+        engine.run(Trigger::Login, |_| {}).await.unwrap();
+        assert_eq!(login_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(engine.state.phase, "online");
+        server.abort();
+    }
+    #[tokio::test]
+    async fn just_authenticated_offline_verifies_once_without_heartbeat_delay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let p = fake();
+        *p.network.lock().unwrap() = Network {
+            enabled: true,
+            ssid: Some("campus".into()),
+            ipv4: Some("127.0.0.1".into()),
+            ..Network::default()
+        };
+        let probe_hits = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let srv_probes = probe_hits.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = [0; 4096];
+                let size = stream.read(&mut bytes).await.unwrap();
+                let req = String::from_utf8_lossy(&bytes[..size]);
+                let response = if req.contains("/portal/login") {
+                    let body = "cb({\"status\":1,\"msg\":\"\"})";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    srv_probes.fetch_add(1, Ordering::SeqCst);
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let mut config = Config::default();
+        config.settings.heartbeat_failure_threshold = 3;
+        config.settings.heartbeat_interval_seconds = 60;
+        config.accounts = vec![Account {
+            id: "acc".into(),
+            username: "student".into(),
+            server_url: url.clone(),
+            ..Account::default()
+        }];
+        config.current_account_id = Some("acc".into());
+        config.wifi_rules = vec![WifiRule {
+            requires_auth: true,
+            ..wifi("campus", 1)
+        }];
+
+        let mut engine = Recovery::new(p, config, Snapshot::default());
+        engine.probes = vec![url];
+        let started = tokio::time::Instant::now();
+        engine.run(Trigger::Login, |_| {}).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            engine.state.failures[0].reason,
+            "门户已认证，但互联网不可达"
+        );
+        // 入口预检 1 次 + 候选循环内预检 1 次 + 登录后 verifying 1 次 = 3 次（绝不按阈值循环睡眠）
+        assert_eq!(probe_hits.load(Ordering::SeqCst), 3);
+        server.abort();
+    }
+    #[tokio::test]
+    async fn failed_login_skips_verifying_and_clears_stale_authenticated_flag() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let p = fake();
+        let net = Network {
+            enabled: true,
+            ssid: Some("campus".into()),
+            ipv4: Some("127.0.0.1".into()),
+            ..Network::default()
+        };
+        *p.network.lock().unwrap() = net.clone();
+        let probe_hits = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let srv_probes = probe_hits.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = [0; 4096];
+                let size = stream.read(&mut bytes).await.unwrap();
+                let req = String::from_utf8_lossy(&bytes[..size]);
+                let response = if req.contains("/portal/login") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\ncb({\"status\":0})"
+                } else {
+                    srv_probes.fetch_add(1, Ordering::SeqCst);
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let mut config = Config::default();
+        config.accounts = vec![Account {
+            id: "acc".into(),
+            username: "student".into(),
+            server_url: url.clone(),
+            ..Account::default()
+        }];
+        config.current_account_id = Some("acc".into());
+        config.wifi_rules = vec![WifiRule {
+            requires_auth: true,
+            ..wifi("campus", 1)
+        }];
+
+        let initial = Snapshot {
+            network: net,
+            authenticated: true,
+            ..Snapshot::default()
+        };
+        let mut engine = Recovery::new(p, config, initial);
+        engine.probes = vec![url];
+        engine.run(Trigger::Login, |_| {}).await.unwrap();
+        assert!(!engine.state.authenticated);
+        assert_eq!(engine.state.phase, "failed");
+        // 入口预检 1 次 + 候选循环内预检 1 次，登录失败不再进入 verifying 探测
+        assert_eq!(probe_hits.load(Ordering::SeqCst), 2);
         server.abort();
     }
 }

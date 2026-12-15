@@ -9,12 +9,12 @@ NetMate 是 TUST 校园网自动认证与 WiFi 连接管理器。2.0 使用系�
 
 ## 平台
 
-| 平台                 | 界面                            | 后台                                           |
-| -------------------- | ------------------------------- | ---------------------------------------------- |
-| Windows 11 x64/ARM64 | Win32 原生控件                  | Rust、WLAN 事件、系统托盘                      |
-| macOS 27 ARM64       | Swift AppKit                    | Rust、CoreWLAN 菜单栏宿主                      |
-| Linux x64/ARM64      | GTK4，默认 Cairo 渲染           | Rust、NetworkManager D-Bus、StatusNotifierItem |
-| Android 17 / API 37  | Kotlin、XML Views、RecyclerView | 独立 `:network` 服务、Binder/AIDL              |
+| 平台                               | 界面                            | 后台                                           |
+| ---------------------------------- | ------------------------------- | ---------------------------------------------- |
+| Windows 10 (19041+) / 11 x64/ARM64 | Win32 原生控件                  | Rust、WLAN 事件、系统托盘                      |
+| macOS 12+ ARM64 / Intel            | Swift AppKit                    | Rust、CoreWLAN 菜单栏宿主                      |
+| Linux x64/ARM64 (GTK4 >= 4.10)     | GTK4，默认 Cairo 渲染           | Rust、NetworkManager D-Bus、StatusNotifierItem |
+| Android 17 / API 37                | Kotlin、XML Views、RecyclerView | 独立 `:network` 服务、Binder/AIDL              |
 
 桌面端关闭窗口只退出界面进程；后台继续认证、心跳和恢复，自启也直接启动后台。完整退出通过托盘、菜单栏或界面执行。Android 界面退到后台时解除订阅并释放页面数据，`:network` 服务继续运行；系统可能保留界面缓存进程，资源测量会计入该进程。
 
@@ -56,7 +56,7 @@ NetMate 是 TUST 校园网自动认证与 WiFi 连接管理器。2.0 使用系�
 
 ### Linux
 
-需要 Rust stable、Python 3.11+、C 编译器、pkg-config、GTK4 >= 4.16、D-Bus 开发包。运行环境还需要 NetworkManager 和 Secret Service。
+需要 Rust stable、Python 3.11+、C 编译器、pkg-config、GTK4 >= 4.10、D-Bus 开发包。运行环境还需要 NetworkManager 和 Secret Service。
 
 ```bash
 # 1. 安装编译期与运行期依赖
@@ -76,7 +76,7 @@ python3 tools/native/package.py --format rpm
 
 ### Windows
 
-需要 Rust MSVC 工具链、Visual Studio C++ Build Tools、Python 3、NSIS 和 Windows 11 SDK。
+需要 Rust MSVC 工具链、Visual Studio C++ Build Tools、Python 3、NSIS 和 Windows 10/11 SDK。
 
 ```powershell
 # 编译 netmate-agent.exe 与 netmate-ui.exe，并启动界面
@@ -88,7 +88,7 @@ python tools/native/package.py --format exe
 
 ### macOS
 
-需要 Xcode 27、Rust 和 Python 3。AppKit 工程由 `apps/macos/Package.swift` 与 `project.yml` 描述。
+需要 Xcode 16+（支持 Swift 6 工具链）、Rust 和 Python 3，最低部署目标为 macOS 12.0。AppKit 工程由 `apps/macos/Package.swift` 与 `project.yml` 描述。
 
 ```bash
 # 编译 Rust 后台、Swift AppKit 界面和菜单栏宿主

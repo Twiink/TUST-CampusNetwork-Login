@@ -220,6 +220,83 @@ impl Listener {
     }
 }
 
+#[cfg(any(windows, test))]
+fn pipe_sddl_for_user(user_sid: &str) -> String {
+    // 必须使用当前用户的真实 SID，而不能用 SDDL 的 OW（OWNER_RIGHTS，S-1-3-4）。
+    // OW 仅用于限定对象所有者的隐式权限，不会在 DACL 检查中向当前用户授予 GENERIC_ALL。
+    format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;SY)\0")
+}
+
+/// 读取当前进程令牌所属用户的真实 SID 字符串（如 `S-1-5-21-...`）。
+#[cfg(windows)]
+fn current_user_sid() -> Result<String> {
+    use windows::{
+        Win32::{
+            Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, HLOCAL, LocalFree},
+            Security::{
+                Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY,
+                TOKEN_USER, TokenUser,
+            },
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+        core::PWSTR,
+    };
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    struct LocalMemGuard(*mut core::ffi::c_void);
+    impl Drop for LocalMemGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = LocalFree(Some(HLOCAL(self.0)));
+                }
+            }
+        }
+    }
+
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+        let _token_guard = HandleGuard(token);
+
+        let mut needed = 0u32;
+        if let Err(err) = GetTokenInformation(token, TokenUser, None, 0, &mut needed)
+            && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+        {
+            return Err(err.into());
+        }
+        if needed < std::mem::size_of::<TOKEN_USER>() as u32 {
+            bail!("无法读取当前用户 SID");
+        }
+        // 使用 u64 数组保证指针满足 TOKEN_USER 的对齐要求。
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(std::mem::size_of::<u64>())];
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )?;
+        let user = &*(buffer.as_ptr().cast::<TOKEN_USER>());
+        let mut sid_ptr = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut sid_ptr)?;
+        let _sid_guard = LocalMemGuard(sid_ptr.0.cast());
+        let sid = sid_ptr.to_string()?;
+        if sid.is_empty() {
+            bail!("当前用户 SID 为空");
+        }
+        Ok(sid)
+    }
+}
+
 /// 创建一个带显式 DACL 的命名管道实例。
 #[cfg(windows)]
 fn pipe(first: bool) -> Result<tokio::net::windows::named_pipe::NamedPipeServer> {
@@ -232,9 +309,8 @@ fn pipe(first: bool) -> Result<tokio::net::windows::named_pipe::NamedPipeServer>
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
         },
     };
-    // 只允许 Owner Rights（OW）和 SYSTEM（SY），排除默认命名管道 DACL 中
-    // 可能包含的 Everyone 与匿名访问权限。
-    let sddl: Vec<u16> = "D:P(A;;GA;;;OW)(A;;GA;;;SY)\0".encode_utf16().collect();
+    let user_sid = current_user_sid()?;
+    let sddl: Vec<u16> = pipe_sddl_for_user(&user_sid).encode_utf16().collect();
     let mut sd = PSECURITY_DESCRIPTOR::default();
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -267,5 +343,11 @@ mod tests {
         let (mut a, mut b) = tokio::io::duplex(16);
         a.write_u32((MAX_FRAME + 1) as u32).await.unwrap();
         assert!(read_frame::<Request>(&mut b).await.is_err());
+    }
+    #[test]
+    fn windows_pipe_sddl_grants_real_user_sid_and_system() {
+        let sddl = pipe_sddl_for_user("S-1-5-21-100-200-300-1001");
+        assert_eq!(sddl, "D:P(A;;GA;;;S-1-5-21-100-200-300-1001)(A;;GA;;;SY)\0");
+        assert!(!sddl.contains(";OW)"));
     }
 }
