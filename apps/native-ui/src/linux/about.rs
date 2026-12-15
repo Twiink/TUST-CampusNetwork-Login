@@ -2,38 +2,26 @@
 
 use super::*;
 
-/// 关于页：版本号、更新操作以及许可证/旧版说明。
+/// 关于页：版本号、更新操作以及项目信息。
 pub(super) fn about_page(state: &Rc<RefCell<Ui>>, content: &gtk::Box) {
-    // Prototype layout: a version card beside the name, then features | update and project info.
-    let hero = row(content, 36);
+    let hero = row(content, 16);
     hero.add_css_class("about-hero");
-    let face = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    face.set_css_classes(&["id-card", "id-body", "about-card"]);
-    face.set_size_request(320, 200);
-    face.set_valign(gtk::Align::Center);
-    hero.append(&face);
-    let top = row(&face, 12);
-    top.add_css_class("id-top");
-    text(&top, "NETMATE", &[]).set_wrap(false);
-    spacer(&top);
-    text(&top, concat!("v", env!("CARGO_PKG_VERSION")), &["mono"]).set_wrap(false);
-    chip(&face, "chip", (46, 34));
-    text(&face, "NetMate", &["id-title"]).set_wrap(false);
-    let gap = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    gap.set_vexpand(true);
-    face.append(&gap);
-    text(&face, "TUST CAMPUS NETWORK", &["id-number", "small-number"]).set_wrap(false);
-    let names = column(&hero, 8, &[]);
+    let names = column(&hero, 4, &[]);
     names.set_hexpand(true);
     names.set_valign(gtk::Align::Center);
-    text(&names, "NetMate", &["about-name"]);
-    text(&names, "智能 WiFi 管理工具", &["side-body"]);
+    let title_row = row(&names, 10);
+    text(&title_row, "NetMate", &["about-name"]).set_wrap(false);
     let version = badge(
-        &names,
-        concat!("版本 ", env!("CARGO_PKG_VERSION")),
+        &title_row,
+        concat!("v", env!("CARGO_PKG_VERSION")),
         &["version-pill"],
     );
-    version.set_halign(gtk::Align::Start);
+    version.set_valign(gtk::Align::Center);
+    text(
+        &names,
+        "天津科技大学校园网自动认证与跨平台 WiFi 守护工具",
+        &["secondary", "small"],
+    );
     let grid = gtk::Grid::new();
     grid.add_css_class("about");
     grid.set_column_spacing(32);

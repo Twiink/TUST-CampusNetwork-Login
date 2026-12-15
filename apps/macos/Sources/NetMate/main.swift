@@ -91,6 +91,11 @@ func formatTime(_ ms: Any?) -> String {
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     let client = Client()
     var window: NSWindow!
+    let dockLed = NetMateLamp(frame: .zero)
+    let dockBody = NSStackView()
+    var dockSignature = ""
+    /// Persistent dock countdowns: `(label, optional heartbeat progress bar, is_heartbeat)`.
+    var dockCountdowns = [(NSTextField, NetMateProgressBar?, Bool)]()
     let pageHost = NSView()
     let feedback = NSTextField(wrappingLabelWithString: "")
     var navigation = [String: NetMateButton]()
@@ -151,67 +156,87 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
             NSApp.appearance = NSAppearance(named: theme == "dark" ? .darkAqua : .aqua)
         }
         NSApp.setActivationPolicy(.regular)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 820), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "NetMate"; window.titlebarAppearsTransparent = true; window.minSize = NSSize(width: 980, height: 660)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "NetMate"; window.titlebarAppearsTransparent = true; window.minSize = NSSize(width: 980, height: 640)
         window.standardWindowButton(.closeButton)?.setAccessibilityIdentifier("netmate-close")
         window.delegate = self; window.center()
         let root = NetMateBackground()
         root.onAppearanceChange = { [weak self] dark in self?.themeSwitch.dark = dark }
         window.contentView = root
+
+        // =====================================================================
+        // Left: Persistent 316 pt Control Dock
+        // =====================================================================
         let sidebar = NetMateSidebar(); sidebar.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(sidebar)
-        // `.rail`: the brand card, a hairline, the page list, then the theme switch at the foot.
-        let menu = NSStackView(); menu.orientation = .vertical; menu.alignment = .leading; menu.spacing = 4
-        menu.translatesAutoresizingMaskIntoConstraints = false; sidebar.addSubview(menu)
-        let brand = hstack(12, in: menu)
-        brand.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
-        brand.addArrangedSubview(NetMateBrandCard(frame: .zero))
-        let brandNames = vstack(1, in: brand, fill: false)
-        tag("NetMate", in: brandNames, size: 18, weight: .bold, color: NetMateColors.railText)
-        tag("天津科技大学校园网", in: brandNames, size: 11.5, color: NetMateColors.railText2)
-        menu.setCustomSpacing(22, after: brand)
-        let navRule = NetMateRule(NetMateColors.railLine); menu.addArrangedSubview(navRule); fillWidth(navRule, menu)
-        menu.setCustomSpacing(18, after: navRule)
-        for (name, title, symbol) in [("运行状态", "运行状态", "wifi"), ("配置设置", "配置设置", "slider.vertical.3"), ("日志", "运行日志", "doc.text"), ("关于", "关于", "info.circle")] {
-            let b = button(title, in: menu) { [weak self] in self?.go(name) }
-            b.navigation = true; b.symbol = symbol
-            b.widthAnchor.constraint(equalToConstant: 172).isActive = true
-            navigation[name] = b
-        }
-        let footRule = NetMateRule(NetMateColors.railLine); sidebar.addSubview(footRule)
+        let dockStack = NSStackView(); dockStack.orientation = .vertical; dockStack.alignment = .leading; dockStack.spacing = 16
+        dockStack.translatesAutoresizingMaskIntoConstraints = false; sidebar.addSubview(dockStack)
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.0"
+        let brand = hstack(8, in: dockStack, fill: true)
+        brand.addArrangedSubview(dockLed)
+        tag("NetMate", in: brand, size: 16, weight: .bold, color: NetMateColors.text)
+        spacer(in: brand)
+        label("v\(version)", in: brand, size: 11, color: NetMateColors.faint, mono: true)
+
+        dockBody.orientation = .vertical; dockBody.alignment = .leading; dockBody.spacing = 14
+        dockBody.translatesAutoresizingMaskIntoConstraints = false
+        dockStack.addArrangedSubview(dockBody); fillWidth(dockBody, dockStack)
+
+        let footRule = NetMateRule(NetMateColors.dockBorder); sidebar.addSubview(footRule)
         let themeAction = Action { [weak self] in self?.switchTheme() }
         themeSwitch.target = themeAction; themeSwitch.action = #selector(Action.invoke)
         objc_setAssociatedObject(themeSwitch, &actionKey, themeAction, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         themeSwitch.translatesAutoresizingMaskIntoConstraints = false; sidebar.addSubview(themeSwitch)
         themeSwitch.dark = NetMateColors.isDark(window.effectiveAppearance)
         let themeCaption = NSTextField(labelWithString: "白天 / 黑夜")
-        themeCaption.font = .systemFont(ofSize: 12); themeCaption.textColor = NetMateColors.railText2
+        themeCaption.font = .systemFont(ofSize: 12, weight: .medium); themeCaption.textColor = NetMateColors.secondary
         themeCaption.translatesAutoresizingMaskIntoConstraints = false; sidebar.addSubview(themeCaption)
-        let main = NSStackView(); main.orientation = .vertical; main.alignment = .leading; main.spacing = 12
-        main.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(main)
+
+        // =====================================================================
+        // Right: Top Underline Tab Bar + Clean Monochrome Workspace
+        // =====================================================================
+        let workspace = NSView(); workspace.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(workspace)
+        let tabBar = NetMateBox(.horizontal, padding: NSEdgeInsets(top: 0, left: 28, bottom: 0, right: 28), spacing: 20)
+        tabBar.bottomRule = NetMateColors.line; tabBar.bottomRuleWidth = 1
+        workspace.addSubview(tabBar)
+        for (name, title) in [("运行状态", "运行状态"), ("配置设置", "配置设置"), ("日志", "运行日志"), ("关于", "关于")] {
+            let b = button(title, in: tabBar.content) { [weak self] in self?.go(name) }
+            b.navigation = true
+            navigation[name] = b
+        }
+        spacer(in: tabBar.content)
+
+        let main = NSStackView(); main.orientation = .vertical; main.alignment = .leading; main.spacing = 10
+        main.translatesAutoresizingMaskIntoConstraints = false; workspace.addSubview(main)
         pageHost.translatesAutoresizingMaskIntoConstraints = false
         main.addArrangedSubview(pageHost)
-        feedback.font = .systemFont(ofSize: 12.5); feedback.textColor = NetMateColors.secondary; feedback.isSelectable = true
+        feedback.font = .systemFont(ofSize: 12); feedback.textColor = NetMateColors.secondary; feedback.isSelectable = true
         main.addArrangedSubview(feedback)
+
         NSLayoutConstraint.activate([
-            // The rail is 200 wide with 26/14/20 padding; the navigation items are 172 wide.
             sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor), sidebar.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor), sidebar.widthAnchor.constraint(equalToConstant: 200),
-            menu.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 14), menu.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -14),
-            menu.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 26),
-            // `.rail-foot`: a hairline, 18 above the 96×46 switch, and the caption 8 below it.
-            footRule.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 14), footRule.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -14),
-            footRule.topAnchor.constraint(greaterThanOrEqualTo: menu.bottomAnchor, constant: 16),
-            footRule.bottomAnchor.constraint(equalTo: themeSwitch.topAnchor, constant: -18),
-            themeSwitch.centerXAnchor.constraint(equalTo: sidebar.centerXAnchor), themeSwitch.bottomAnchor.constraint(equalTo: themeCaption.topAnchor, constant: -8),
+            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor), sidebar.widthAnchor.constraint(equalToConstant: 316),
+            dockStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 20), dockStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -20),
+            dockStack.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 34),
+            footRule.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 20), footRule.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -20),
+            footRule.topAnchor.constraint(greaterThanOrEqualTo: dockStack.bottomAnchor, constant: 16),
+            footRule.bottomAnchor.constraint(equalTo: themeSwitch.topAnchor, constant: -14),
+            themeCaption.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 20),
+            themeCaption.centerYAnchor.constraint(equalTo: themeSwitch.centerYAnchor),
+            themeSwitch.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -20),
+            themeSwitch.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -18),
             themeSwitch.widthAnchor.constraint(equalToConstant: 96), themeSwitch.heightAnchor.constraint(equalToConstant: 46),
-            themeCaption.centerXAnchor.constraint(equalTo: sidebar.centerXAnchor), themeCaption.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -20),
-            // `.main`: padding 26 32 24.
-            main.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 32), main.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -32),
-            main.topAnchor.constraint(equalTo: root.topAnchor, constant: 26), main.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24),
+
+            workspace.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor), workspace.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            workspace.topAnchor.constraint(equalTo: root.topAnchor), workspace.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            tabBar.leadingAnchor.constraint(equalTo: workspace.leadingAnchor), tabBar.trailingAnchor.constraint(equalTo: workspace.trailingAnchor),
+            tabBar.topAnchor.constraint(equalTo: workspace.topAnchor, constant: 12), tabBar.heightAnchor.constraint(equalToConstant: 53),
+            main.leadingAnchor.constraint(equalTo: workspace.leadingAnchor, constant: 28), main.trailingAnchor.constraint(equalTo: workspace.trailingAnchor, constant: -28),
+            main.topAnchor.constraint(equalTo: tabBar.bottomAnchor, constant: 20), main.bottomAnchor.constraint(equalTo: workspace.bottomAnchor, constant: -20),
             pageHost.widthAnchor.constraint(equalTo: main.widthAnchor), feedback.widthAnchor.constraint(equalTo: main.widthAnchor),
             pageHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 400)
         ])
         pageHost.setContentHuggingPriority(.init(1), for: .vertical)
+        refreshDock()
         render(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         startSubscription()
     }
@@ -253,6 +278,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         let reloadConfig = !saving && !config.isEmpty && value["revision"] as? NSNumber != nil && (value["revision"] as? NSNumber != config["revision"] as? NSNumber)
         snapshot = value
         if feedback.stringValue == "后台连接中断，正在重连" { feedback.stringValue = "" }
+        refreshDock()
         refreshHome()
         if reloadConfig {
             request("config") { [weak self] fresh in
@@ -338,6 +364,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         // 后续配置响应和快照分别更新对应状态。首页以内容签名决定重建或
         // 原地更新，避免高频网络指标变化反复移除并创建整棵视图树。
         flush()
+        refreshDock()
         if page == "运行状态" && renderedPage == page { refreshHome() } else if page != "日志" { render() }
     }
     func go(_ name: String) { page = name; render() }
@@ -458,13 +485,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         if !title.isEmpty { sectionHead(title, in: s.content) }
         return s
     }
-    /// `.panel-head`: the 13 px title, a flexible gap and room for trailing widgets; returns the row.
+    /// `.panel-head`: quiet monochrome 12 px section title over a subtle 1 px hairline.
     @discardableResult func sectionHead(_ title: String, in parent: NSStackView) -> NSStackView {
-        let head = NetMateBox(.horizontal, padding: NSEdgeInsets(top: 0, left: 0, bottom: 6, right: 0), spacing: 10)
-        head.bottomRule = NetMateColors.ink; head.bottomRuleWidth = 1.5
+        let head = NetMateBox(.horizontal, padding: NSEdgeInsets(top: 0, left: 0, bottom: 8, right: 0), spacing: 10)
+        head.bottomRule = NetMateColors.line; head.bottomRuleWidth = 1
         parent.addArrangedSubview(head); fillWidth(head, parent)
-        head.heightAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true
-        label(title, in: head.content, size: 13, weight: .semibold, color: NetMateColors.text, tracking: 0.06)
+        head.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
+        label(title, in: head.content, size: 12, weight: .bold, color: NetMateColors.secondary, tracking: 0.03)
         spacer(in: head.content)
         return head.content
     }

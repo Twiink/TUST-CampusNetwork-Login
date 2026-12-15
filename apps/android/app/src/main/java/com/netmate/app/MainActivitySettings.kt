@@ -192,7 +192,7 @@ internal fun MainActivity.accounts(root:LinearLayout):View{
     for(account in accounts){
         val id=account.str("id");val current=config.str("currentAccountId")==id
         val row=list.box(false).apply{setPadding(0,dp(12),0,dp(12));themed{background=appearance.bottomLine()}}
-        row.addView(View(this).apply{importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO;themed{background=appearance.miniCard(current)}},LinearLayout.LayoutParams(dp(58),dp(38)).apply{marginEnd=dp(12)})
+        row.addView(View(this).apply{importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO;themed{background=appearance.miniCard(current)}},LinearLayout.LayoutParams(dp(20),dp(20)).apply{marginEnd=dp(10)})
         val texts=row.box(params=LinearLayout.LayoutParams(0,-2,1f).apply{marginEnd=dp(8)})
         texts.text(account.str("username"),14f,600).apply{typeface=Typeface.create(Typeface.MONOSPACE,600,false);letterSpacing=.06f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
         texts.secondary(listOf(ispLabel(account.str("isp")),account.str("serverUrl")).filter{it.isNotBlank()}.joinToString(" · "),12f).apply{layoutParams=margins(top=2);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}

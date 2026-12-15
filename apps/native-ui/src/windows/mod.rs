@@ -47,11 +47,11 @@ type Choice = Arc<dyn Fn(HWND, usize) + Send + Sync>;
 type Edit = Box<dyn Fn(&mut Value) + Send>;
 /// x, y, width and height in 96-DPI content units.
 type Pos = (i32, i32, i32, i32);
-/// Content origin inside the client area, in 96-DPI units.
-const LEFT: i32 = 224;
-const TOP: i32 = 100;
-/// Content width; sections have no card, so rows span it edge to edge.
-const CW: i32 = 826;
+/// Content origin inside the client area, in 96-DPI units (right of the 304px Control Dock).
+const LEFT: i32 = 332;
+const TOP: i32 = 76;
+/// Content width in the right workspace.
+const CW: i32 = 780;
 const HOME: u16 = 1;
 const LOGS: u16 = 4;
 const SETTINGS: u16 = 5;
@@ -525,44 +525,205 @@ unsafe fn fixed(h: HWND, class: PCWSTR, text: &str, mut c: Control, style: u32) 
     c.fixed = true;
     make(h, class, text, c, style)
 }
-unsafe fn chrome(h: HWND, page: u16) {
-    let (dark, feedback) = {
+unsafe fn chrome(h: HWND, _page: u16) {
+    let (dark, feedback, snapshot, config) = {
         let s = ui();
-        (s.dark, s.feedback.clone())
+        (
+            s.dark,
+            s.feedback.clone(),
+            s.state.clone(),
+            s.config.clone(),
+        )
     };
-    // `.rail`: padding 26/14; the brand card, a hairline 22px below it, then 42px items 4px apart.
+    // =========================================================================
+    // Left: Persistent 304px Control Dock (fixed = true, stays anchored on scroll)
+    // =========================================================================
+    let (
+        tone,
+        ssid_display,
+        state_text,
+        lit_bars,
+        switch_on,
+        switch_busy,
+        thumb_text,
+        ghost_text,
+        action_cmd,
+        ip_txt,
+        link_meta,
+        acct_name,
+        isp_txt,
+        hb_title,
+        hb_fallback,
+        hb_mode,
+    ) = dock_view_model(&snapshot, &config);
+
+    // Brand row: LED + NetMate + version
+    let led = Control {
+        look: Look {
+            shape: Shape::Lamp(tone),
+            ..Default::default()
+        },
+        ..at(Kind::Static, 904, (18, 22, 18, 18))
+    };
+    fixed(h, w!("STATIC"), "", led, 0);
     let brand = Control {
         look: Look {
             shape: Shape::Brand,
             ..single(Font::Brand, Ink::Text)
         },
-        ..at(Kind::Static, 900, (24, 26, 156, 40))
+        ..at(Kind::Static, 900, (40, 18, 246, 26))
     };
     fixed(h, w!("STATIC"), "NetMate", brand, 0);
-    for (index, (id, title)) in [
-        (1, "运行状态"),
-        (5, "配置设置"),
-        (4, "运行日志"),
-        (6, "关于"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let c = Control {
-            btn: Btn::Nav,
-            ..at(Kind::Button, id, (14, 106 + index as i32 * 46, 166, 42))
-        };
-        fixed(h, w!("BUTTON"), title, c, 0);
+
+    // 1. Master Breaker Slab (inside BREAKER_CARD 18..286, 64..266)
+    let state_ink = match tone {
+        1 => Ink::Ok,
+        2 => Ink::Warn,
+        3 => Ink::Bad,
+        _ => Ink::Secondary,
+    };
+    let ssid_ctrl = Control {
+        look: single(Font::Side, Ink::Text),
+        ..at(Kind::Static, 911, (34, 80, 198, 28))
+    };
+    fixed(h, w!("STATIC"), &ssid_display, ssid_ctrl, 0);
+    let state_ctrl = Control {
+        look: single(Font::Small, state_ink),
+        ..at(Kind::Static, 912, (34, 110, 198, 18))
+    };
+    fixed(h, w!("STATIC"), &state_text, state_ctrl, 0);
+    let sig_ctrl = Control {
+        look: Look {
+            shape: Shape::SignalBars(lit_bars),
+            ..Default::default()
+        },
+        ..at(Kind::Static, 0, (240, 84, 30, 20))
+    };
+    fixed(h, w!("STATIC"), "", sig_ctrl, 0);
+
+    // Physical Horizontal Slide-Breaker Button
+    let breaker_id = reserve(1);
+    let breaker_ctrl = Control {
+        btn: Btn::Breaker {
+            on: switch_on,
+            busy: switch_busy,
+            tone,
+        },
+        ..at(Kind::Button, breaker_id, (34, 142, 236, 52))
+    };
+    let breaker_text = format!("{thumb_text}|{ghost_text}");
+    let btn_hwnd = fixed(
+        h,
+        w!("BUTTON"),
+        &breaker_text,
+        breaker_ctrl,
+        if action_cmd == 0 { WS_DISABLED.0 } else { 0 },
+    );
+    let _ = btn_hwnd;
+    if action_cmd != 0 {
+        register(
+            breaker_id,
+            act(move |h| match action_cmd {
+                1 => {
+                    send(Command::Login);
+                }
+                2 => {
+                    send(Command::Logout);
+                }
+                3 => {
+                    send(Command::Retry);
+                }
+                4 => {
+                    send(Command::StopRecovery);
+                }
+                5 => go(h, SETTINGS),
+                _ => {}
+            }),
+        );
     }
-    // The pen's 90×40 switch (5.625em × 2.5em at 16px) in the 96×46 box of linux.rs, centered in
-    // the 194px rail under the `.rail-foot` hairline.
+
+    // Breaker footer: hairline + IPv4 | band/speed
+    let ip_ctrl = Control {
+        look: single(Font::Mono, Ink::Secondary),
+        ..at(Kind::Static, 0, (34, 230, 126, 18))
+    };
+    fixed(h, w!("STATIC"), &ip_txt, ip_ctrl, 0);
+    let meta_ctrl = Control {
+        look: Look {
+            align: 2,
+            ..single(Font::Mono, Ink::Secondary)
+        },
+        ..at(Kind::Static, 0, (162, 230, 108, 18))
+    };
+    fixed(h, w!("STATIC"), &link_meta, meta_ctrl, 0);
+
+    // 2. Compact Account & Heartbeat Card (inside MINI_CARD 18..286, 280..396)
+    let k1 = Control {
+        look: single(Font::Small, Ink::Secondary),
+        ..at(Kind::Static, 0, (34, 294, 72, 18))
+    };
+    fixed(h, w!("STATIC"), "认证账号", k1, 0);
+    let v1 = Control {
+        look: Look {
+            align: 2,
+            ..single(Font::Code, Ink::Text)
+        },
+        ..at(Kind::Static, 0, (108, 294, 162, 18))
+    };
+    fixed(h, w!("STATIC"), &acct_name, v1, 0);
+    let k2 = Control {
+        look: single(Font::Small, Ink::Secondary),
+        ..at(Kind::Static, 0, (34, 320, 72, 18))
+    };
+    fixed(h, w!("STATIC"), "运营商", k2, 0);
+    let v2 = Control {
+        look: Look {
+            align: 2,
+            ..single(Font::Medium, Ink::Text)
+        },
+        ..at(Kind::Static, 0, (108, 320, 162, 18))
+    };
+    fixed(h, w!("STATIC"), &isp_txt, v2, 0);
+    let hb_k = Control {
+        look: single(Font::Tiny, Ink::Faint),
+        ..at(Kind::Static, 0, (34, 352, 118, 16))
+    };
+    fixed(h, w!("STATIC"), &hb_title, hb_k, 0);
+    let hb_v = Control {
+        look: Look {
+            align: 2,
+            ..single(Font::Mono, Ink::Faint)
+        },
+        ..at(Kind::Static, 910, (152, 352, 118, 16))
+    };
+    fixed(h, w!("STATIC"), &hb_fallback, hb_v, 0);
+    if hb_mode == 1 {
+        ui().countdowns.push((910, true));
+    } else if hb_mode == 2 {
+        ui().countdowns.push((910, false));
+    }
+    let hb_prog = Control {
+        look: Look {
+            shape: Shape::Progress(if switch_on { 760 } else { 0 }),
+            ..Default::default()
+        },
+        ..at(Kind::Static, 0, (34, 376, 236, 3))
+    };
+    fixed(h, w!("STATIC"), "", hb_prog, 0);
+
+    // 3. Dock Footer: "白天 / 黑夜" left, preserved Day/Night toggle right
     let (box_width, box_height) = appearance::TOGGLE_BOX;
+    let caption = Control {
+        look: single(Font::Small, Ink::Secondary),
+        ..at(Kind::Static, 903, (18, 0, 140, 18))
+    };
+    fixed(h, w!("STATIC"), "白天 / 黑夜", caption, 0);
     let toggle = Control {
         btn: Btn::Toggle,
         ..at(
             Kind::Button,
             901,
-            ((194 - box_width) / 2, 0, box_width, box_height),
+            (appearance::RAIL - 18 - box_width, 0, box_width, box_height),
         )
     };
     let switch = fixed(
@@ -577,41 +738,30 @@ unsafe fn chrome(h: HWND, page: u16) {
         0,
     );
     subclass(switch, &BUTTON_PROC, toggle_proc);
-    let caption = Control {
-        look: Look {
-            align: 1,
-            ..single(Font::Tiny, Ink::Rail)
-        },
-        ..at(Kind::Static, 903, (14, 0, 166, 18))
-    };
-    fixed(h, w!("STATIC"), "白天 / 黑夜", caption, 0);
-    let title = match page_group(page) {
-        HOME => "运行状态",
-        SETTINGS => "配置设置",
-        LOGS => "运行日志",
-        _ => "关于",
-    };
-    label(
-        h,
-        902,
-        (0, -68, 420, 40),
-        title,
-        single(Font::Title, Ink::Text),
-    );
-    if page_group(page) == SETTINGS {
-        // `.page-subtitle` beside the title, as in linux.rs.
-        label(
-            h,
-            0,
-            (width_of(title, Font::Title) + 14, -60, 260, 24),
-            "修改后立即保存并生效",
-            single(Font::Small, Ink::Secondary),
-        );
+
+    // =========================================================================
+    // Right: Top Underline Tab Bar (non-fixed at y = -76..-22 so it flows cleanly)
+    // =========================================================================
+    let mut tab_x = 0;
+    for (id, title) in [
+        (1, "运行状态"),
+        (5, "配置设置"),
+        (4, "运行日志"),
+        (6, "关于"),
+    ] {
+        let tw = width_of(title, Font::NavOn) + 18;
+        let c = Control {
+            btn: Btn::Nav,
+            ..at(Kind::Button, id, (tab_x, -76, tw, 52))
+        };
+        make(h, w!("BUTTON"), title, c, 0);
+        tab_x += tw + 16;
     }
+    surface(0, -24, CW, 1, Surface::Rule);
     label(
         h,
         90,
-        (CW - 400, -60, 400, 24),
+        (tab_x + 12, -58, (CW - tab_x - 12).max(160), 22),
         &feedback,
         Look {
             align: 2,
@@ -1312,9 +1462,8 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
                     s.poll_update = false;
                     (s.page, poll)
                 };
-                if page == HOME {
-                    tick(h);
-                } else if page == ABOUT && poll {
+                tick(h);
+                if page == ABOUT && poll {
                     send(Command::UpdateStatus);
                 }
             }

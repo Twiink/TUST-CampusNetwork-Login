@@ -12,9 +12,8 @@
 */
 import AppKit
 
-// 视觉基准是 design/netmate-card.html（「校园一卡通」），随后移植到 GTK 的
-// apps/native-ui/src/linux.rs 与 netmate.css；日夜开关来自 design/toggle-pen.html。
-// 修改颜色或阴影时应先核对这三个基准，避免只改 macOS 导致平台之间出现视觉漂移。
+// 视觉基准是「主控柱 · Control Dock」方案（莱卡黑白灰单色 + 常驻左侧实体主控柱 + 顶部下划线工作区标签），
+// 与 Linux GTK4、Windows Win32、Android 原生界面保持一致；日夜开关保留原始太阳/月亮动画。
 enum NetMateColors {
     static func hex(_ value: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255,
@@ -24,7 +23,6 @@ enum NetMateColors {
     static func adaptive(_ light: UInt32, _ dark: UInt32) -> NSColor {
         NSColor(name: nil) { appearance in hex(isDark(appearance) ? dark : light) }
     }
-    /// A light/dark pair with separate opacities, e.g. `rgba(201,162,74,.18)` / `rgba(217,184,94,.16)`.
     static func adaptive(_ light: UInt32, _ lightAlpha: CGFloat, _ dark: UInt32, _ darkAlpha: CGFloat) -> NSColor {
         NSColor(name: nil) { appearance in
             isDark(appearance) ? hex(dark).withAlphaComponent(darkAlpha) : hex(light).withAlphaComponent(lightAlpha)
@@ -33,7 +31,6 @@ enum NetMateColors {
     static func isDark(_ appearance: NSAppearance) -> Bool {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
-    /// Linear blend of two sRGB hex colours (used by the toggle transition).
     static func mix(_ a: UInt32, _ b: UInt32, _ t: CGFloat, alpha: CGFloat = 1) -> NSColor {
         let t = max(0, min(1, t))
         func channel(_ shift: UInt32) -> CGFloat {
@@ -43,34 +40,42 @@ enum NetMateColors {
         return NSColor(srgbRed: channel(16), green: channel(8), blue: channel(0), alpha: alpha)
     }
 
-    // Tokens (netmate.css `window.netmate` and `.dark`).
-    static let ground = adaptive(0xecebe6, 0x14181c)
-    static let field = adaptive(0xf6f5f1, 0x1b2026)
-    static let line = adaptive(0xd6d4cd, 0x2a3138)
-    static let ink = adaptive(0x1d2329, 0xe8e6df)
+    // Control Dock Leica Monochrome Tokens
+    static let ground = adaptive(0xffffff, 0x121418)
+    static let dock = adaptive(0xecedf0, 0x0b0d10)
+    static let dockCard = adaptive(0xffffff, 0x16191f)
+    static let dockBorder = adaptive(0xd9dce2, 0x232832)
+    static let field = adaptive(0xf6f7f9, 0x181b21)
+    static let line = adaptive(0xe6e8ec, 0x21252e)
+    static let ink = adaptive(0x111317, 0xf0f2f5)
     static let text = ink
-    static let secondary = adaptive(0x5c636a, 0x9aa1a7)
-    static let faint = adaptive(0xb5b2aa, 0x3a434c)
-    static let gold = adaptive(0xc9a24a, 0xd9b85e)
-    static let goldText = adaptive(0x87661c, 0xd9b85e)
-    static let goldSoft = adaptive(0xc9a24a, 0.18, 0xd9b85e, 0.16)
-    static let ok = adaptive(0x2f7d5b, 0x5cc795)
-    static let warn = adaptive(0x9a5f0c, 0xe8a94e)
-    static let bad = adaptive(0xb8372b, 0xf07b6e)
-    static let rail = adaptive(0x1d2329, 0x0d1013)
-    static let rail2 = adaptive(0x2b333b, 0x1d2329)
-    static let railText = hex(0xe8e6df)
-    static let railText2 = hex(0x9aa1a7)
-    static let railLine = NSColor.white.withAlphaComponent(0.08)
-    static let railHover = NSColor.white.withAlphaComponent(0.05)
-    static let faceText = hex(0xf1efe8)
-    static let faceText2 = hex(0xa9afb5)
-    static let deck1 = adaptive(0xcfcdc6, 0x262c33)
-    static let deck2 = adaptive(0xdddbd5, 0x1f252b)
-    static let primary = adaptive(0x1d2329, 0xd9b85e)
-    static let onPrimary = adaptive(0xffffff, 0x1a1606)
+    static let secondary = adaptive(0x5a606d, 0x959ca9)
+    static let faint = adaptive(0x8d94a2, 0x5e6573)
+    static let gold = ink
+    static let goldText = ink
+    static let goldSoft = adaptive(0x111317, 0.14, 0xf0f2f5, 0.18)
+    static let ok = adaptive(0x0f9d58, 0x34d399)
+    static let okSoft = adaptive(0x0f9d58, 0.11, 0x34d399, 0.14)
+    static let warn = adaptive(0xd97706, 0xfbbf24)
+    static let warnSoft = adaptive(0xd97706, 0.12, 0xfbbf24, 0.14)
+    static let bad = adaptive(0xd92d20, 0xf87171)
+    static let badSoft = adaptive(0xd92d20, 0.10, 0xf87171, 0.14)
+    static let breakerOn = adaptive(0x15181d, 0x232833)
+    static let breakerOff = adaptive(0xdce0e7, 0x171a20)
+    static let rail = dock
+    static let rail2 = dockCard
+    static let railText = ink
+    static let railText2 = secondary
+    static let railLine = dockBorder
+    static let railHover = adaptive(0x111317, 0.05, 0xffffff, 0.06)
+    static let faceText = hex(0xffffff)
+    static let faceText2 = hex(0xa3aab8)
+    static let deck1 = dock
+    static let deck2 = field
+    static let primary = adaptive(0x14161a, 0xf0f2f5)
+    static let onPrimary = adaptive(0xffffff, 0x111317)
 
-    // Names the pages use, mapped onto the tokens.
+    // Semantic aliases
     static let caption = secondary
     static let label = secondary
     static let heading = text
@@ -82,13 +87,10 @@ enum NetMateColors {
     static let poor = warn
     static let idle = secondary
 
-    /// Card face gradient stops (`--face-a`, `--face-b`) for the resolved theme.
     static func face(dark: Bool) -> [NSColor] {
-        dark ? [hex(0x323d47), hex(0x232a32)] : [hex(0x26313b), hex(0x1a2128)]
+        dark ? [hex(0x16191f), hex(0x121418)] : [hex(0x15181d), hex(0x15181d)]
     }
-    /// The gold chip gradient (`#ecd48c` → `#b88f35`), the same in both themes.
     static let chip = [hex(0xecd48c), hex(0xb88f35)]
-    /// Log level text colour (`.level-*`).
     static func level(_ level: String) -> NSColor {
         switch level {
         case "success": return ok
@@ -97,13 +99,12 @@ enum NetMateColors {
         default: return secondary
         }
     }
-    /// `.lamp.<tone>`: the dot colour and the opacity of its 5 px ring; the same in both themes.
-    static func lamp(_ tone: String) -> (UInt32, CGFloat) {
+    static func lamp(_ tone: String) -> (NSColor, NSColor) {
         switch tone {
-        case "ok": return (0x5cc795, 0.2)
-        case "warn": return (0xe8a94e, 0.22)
-        case "bad": return (0xf07b6e, 0.22)
-        default: return (0x9aa1a7, 0.2)
+        case "ok": return (ok, okSoft)
+        case "warn": return (warn, warnSoft)
+        case "bad": return (bad, badSoft)
+        default: return (faint, field)
         }
     }
 }
@@ -144,11 +145,128 @@ final class NetMateBackground: NSView {
     override func draw(_ dirtyRect: NSRect) { NetMateColors.ground.setFill(); dirtyRect.fill() }
 }
 
-/// `.rail`: the flat graphite column.
+/// `.dock`: the persistent left Control Dock with a crisp 1 px right separator.
 final class NetMateSidebar: NSView {
     override var isFlipped: Bool { true }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
-    override func draw(_ dirtyRect: NSRect) { NetMateColors.rail.setFill(); dirtyRect.fill() }
+    override func draw(_ dirtyRect: NSRect) {
+        NetMateColors.dock.setFill(); dirtyRect.fill()
+        NetMateColors.dockBorder.setFill()
+        NSBezierPath(rect: NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)).fill()
+    }
+}
+
+/// 4-bar miniature signal strength indicator inside the Master Breaker Slab.
+final class NetMateSignalBars: NSView {
+    var lit: Int = 0 { didSet { needsDisplay = true } }
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: 26, height: 18) }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal); setContentHuggingPriority(.required, for: .vertical)
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { fatalError("Programmatic view") }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        let heights: [CGFloat] = [5, 9, 13, 17]
+        for (idx, h) in heights.enumerated() {
+            let color = idx < lit ? NetMateColors.text : NetMateColors.line
+            color.setFill()
+            let r = NSRect(x: CGFloat(idx) * 7, y: bounds.height - h, width: 4, height: h)
+            NSBezierPath(roundedRect: r, xRadius: 1.5, yRadius: 1.5).fill()
+        }
+    }
+}
+
+/// Sleek 3 px monochrome progress track for heartbeat countdown / recovery attempt.
+final class NetMateProgressBar: NSView {
+    var fraction: CGFloat = 0 { didSet { needsDisplay = true } }
+    var tint: NSColor = NetMateColors.text { didSet { needsDisplay = true } }
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 3) }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { fatalError("Programmatic view") }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        NetMateColors.line.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 1.5, yRadius: 1.5).fill()
+        let w = bounds.width * max(0, min(1, fraction))
+        if w > 0 {
+            tint.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: w, height: bounds.height), xRadius: 1.5, yRadius: 1.5).fill()
+        }
+    }
+}
+
+/// Physical horizontal slide-breaker switch inside the persistent Control Dock.
+final class NetMateBreakerButton: NSButton {
+    var switchOn = false { didSet { needsDisplay = true } }
+    var switchBusy = false { didSet { needsDisplay = true } }
+    var tone = "idle" { didSet { needsDisplay = true } }
+    var thumbLabel = "" { didSet { needsDisplay = true } }
+    var ghostLabel = "" { didSet { needsDisplay = true } }
+    private var hovered = false
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 52) }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+    required init?(coder: NSCoder) { fatalError("Programmatic view") }
+    private var hoverArea: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area); hoverArea = area
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        let c = NetMateColors.self
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current?.cgContext.setAlpha(isEnabled ? 1 : 0.65)
+        let track = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 11, yRadius: 11)
+        let fill: NSColor = switchOn ? c.breakerOn : (switchBusy ? c.warnSoft : c.breakerOff)
+        let border: NSColor = switchOn ? c.breakerOn : (switchBusy ? c.warn : (hovered ? c.secondary : c.dockBorder))
+        fill.setFill(); track.fill()
+        border.setStroke(); track.lineWidth = 1; track.stroke()
+        let pad: CGFloat = 4
+        let thumbW = (bounds.width - pad * 2) * 0.48
+        let thumbRect = NSRect(x: switchOn ? bounds.width - pad - thumbW : pad, y: pad, width: thumbW, height: bounds.height - pad * 2)
+        let thumb = NSBezierPath(roundedRect: thumbRect, xRadius: 8, yRadius: 8)
+        NSColor.white.setFill(); thumb.fill()
+        let (dotColor, _) = c.lamp(tone)
+        dotColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: thumbRect.minX + 14, y: thumbRect.midY - 3.5, width: 7, height: 7)).fill()
+        let thumbFont = NSFont.systemFont(ofSize: 13, weight: .bold)
+        let thumbAttrs: [NSAttributedString.Key: Any] = [.font: thumbFont, .foregroundColor: c.hex(0x111317)]
+        let ts = (thumbLabel as NSString).size(withAttributes: thumbAttrs)
+        (thumbLabel as NSString).draw(in: NSRect(x: thumbRect.minX + 27, y: thumbRect.midY - ts.height / 2, width: thumbRect.width - 33, height: ts.height), withAttributes: thumbAttrs)
+        let ghostRect = switchOn
+            ? NSRect(x: 8, y: 0, width: thumbRect.minX - 12, height: bounds.height)
+            : NSRect(x: thumbRect.maxX + 4, y: 0, width: bounds.width - thumbRect.maxX - 12, height: bounds.height)
+        let p = NSMutableParagraphStyle(); p.alignment = .center; p.lineBreakMode = .byTruncatingTail
+        let ghostColor: NSColor = switchOn ? NSColor.white.withAlphaComponent(0.72) : c.secondary
+        let ghostFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let ghostAttrs: [NSAttributedString.Key: Any] = [.font: ghostFont, .foregroundColor: ghostColor, .paragraphStyle: p]
+        let gs = (ghostLabel as NSString).size(withAttributes: ghostAttrs)
+        (ghostLabel as NSString).draw(in: NSRect(x: ghostRect.minX, y: ghostRect.midY - gs.height / 2, width: ghostRect.width, height: gs.height), withAttributes: ghostAttrs)
+        if window?.firstResponder === self {
+            c.ink.setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 11, yRadius: 11)
+            ring.lineWidth = 2; ring.stroke()
+        }
+    }
 }
 
 /// `.brand-card`: a 30×21 card with its 9×7 gold chip, the rail's brand mark.
@@ -290,12 +408,12 @@ final class NetMateRule: NSView {
     override func draw(_ dirtyRect: NSRect) { color.setFill(); NSBezierPath(rect: bounds).fill() }
 }
 
-/// `.metrics`: five equal cells under a 1.5 px ink rule; the cells draw their own left hairline.
+/// `.metrics`: 4 equal monochrome cells between subtle 1 px hairlines.
 final class NetMateStrip: NetMateBox {
     init() {
-        // The cells start below the rule, so their left hairlines do not cross it.
-        super.init(.horizontal, padding: NSEdgeInsets(top: 1.5, left: 0, bottom: 0, right: 0), spacing: 0)
-        topRule = NetMateColors.ink; topRuleWidth = 1.5
+        super.init(.horizontal, padding: NSEdgeInsets(top: 1, left: 0, bottom: 1, right: 0), spacing: 0)
+        topRule = NetMateColors.line; topRuleWidth = 1
+        bottomRule = NetMateColors.line; bottomRuleWidth = 1
         content.distribution = .fillEqually; content.alignment = .top
     }
     required init?(coder: NSCoder) { fatalError("Programmatic view") }
@@ -390,15 +508,18 @@ final class NetMateButton: NSButton {
     var tint: NSColor?
     private var hovered = false
     private var drawFont: NSFont {
-        if navigation { return .systemFont(ofSize: 15, weight: selectedPage ? .semibold : .medium) }
-        return .systemFont(ofSize: chip ? 12.5 : 13.5, weight: .medium)
+        if navigation { return .systemFont(ofSize: 13.5, weight: selectedPage ? .bold : .semibold) }
+        return .systemFont(ofSize: chip ? 12.5 : 13, weight: .semibold)
     }
     override var intrinsicContentSize: NSSize {
-        if navigation { return NSSize(width: 172, height: 42) }
-        let height: CGFloat = chip ? 24 : (quiet || compact ? 28 : 34)
+        if navigation {
+            let text = (title as NSString).size(withAttributes: [.font: drawFont])
+            return NSSize(width: ceil(text.width) + 12, height: 52)
+        }
+        let height: CGFloat = chip ? 24 : (quiet || compact ? 28 : 32)
         if title.isEmpty { return NSSize(width: height, height: height) }
         let text = (title as NSString).size(withAttributes: [.font: drawFont])
-        let padding: CGFloat = chip ? 22 : (quiet ? 16 : (compact ? 24 : 30))
+        let padding: CGFloat = chip ? 22 : (quiet ? 16 : (compact ? 24 : 28))
         return NSSize(width: ceil(text.width) + padding + (symbol == nil ? 0 : 22), height: height)
     }
     private var hoverArea: NSTrackingArea?
@@ -424,42 +545,46 @@ final class NetMateButton: NSButton {
         var iconColor: NSColor?
         let active = hovered && isEnabled
         if navigation {
-            color = selectedPage ? NSColor.white : (active ? c.railText : c.railText2)
-            if selectedPage { fill = c.rail2; iconColor = c.gold } else if active || isHighlighted { fill = c.railHover }
+            color = selectedPage ? c.text : (active ? c.text : c.faint)
         } else if chip {
-            if selectedPage { fill = c.ink; color = c.ground } else { color = active ? c.text : c.secondary }
+            if selectedPage { fill = c.primary; color = c.onPrimary } else { color = active ? c.text : c.secondary }
         } else if quiet {
             color = active ? c.text : (destructive ? c.bad : c.secondary)
             if active { fill = c.field }
         } else if primary {
             fill = c.primary; stroke = c.primary; color = c.onPrimary
         } else {
-            fill = c.field; stroke = active ? c.secondary : c.line
+            fill = c.ground; stroke = active ? c.secondary : c.dockBorder
             color = destructive ? c.bad : c.text
-            if choice { if selectedPage { stroke = c.gold } else { color = c.secondary } }
+            if choice { if selectedPage { stroke = c.ink } else { color = c.secondary } }
         }
         if let tint { color = tint }
-        if let fill { fill.setFill(); path.fill() }
-        if let stroke { stroke.setStroke(); path.lineWidth = 1; path.stroke() }
+        if !navigation {
+            if let fill { fill.setFill(); path.fill() }
+            if let stroke { stroke.setStroke(); path.lineWidth = 1; path.stroke() }
+        } else if selectedPage {
+            c.ink.setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: 0, width: bounds.width, height: 2)).fill()
+        }
         if primary && active { NSColor.white.withAlphaComponent(0.08).setFill(); path.fill() }
         if isHighlighted && !navigation { NSColor.black.withAlphaComponent(0.06).setFill(); path.fill() }
-        var textRect = bounds.insetBy(dx: navigation ? 12 : 10, dy: 0)
-        if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: navigation ? 15 : 13, weight: .medium)
+        var textRect = bounds.insetBy(dx: navigation ? 2 : 10, dy: 0)
+        if !navigation, let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
                 .applying(NSImage.SymbolConfiguration(paletteColors: [iconColor ?? color]))) {
-            let side: CGFloat = navigation ? 18 : 16
+            let side: CGFloat = 16
             let fitted = image.size.width > 0 ? NSSize(width: side, height: side * image.size.height / image.size.width) : NSSize(width: side, height: side)
             if title.isEmpty {
                 image.draw(in: NSRect(x: (bounds.width - fitted.width) / 2, y: (bounds.height - fitted.height) / 2, width: fitted.width, height: fitted.height))
             } else {
-                let x: CGFloat = navigation ? 12 : 13
+                let x: CGFloat = 13
                 image.draw(in: NSRect(x: x, y: (bounds.height - fitted.height) / 2, width: fitted.width, height: fitted.height))
-                let start = x + side + (navigation ? 12 : 6)
+                let start = x + side + 6
                 textRect.origin.x = start; textRect.size.width = bounds.width - start - 10
             }
         }
         if !title.isEmpty {
-            let paragraph = NSMutableParagraphStyle(); paragraph.alignment = navigation || symbol != nil ? .left : .center; paragraph.lineBreakMode = .byTruncatingTail
+            let paragraph = NSMutableParagraphStyle(); paragraph.alignment = !navigation && symbol != nil ? .left : .center; paragraph.lineBreakMode = .byTruncatingTail
             let size = (title as NSString).size(withAttributes: [.font: drawFont])
             textRect.origin.y = (bounds.height - size.height) / 2; textRect.size.height = size.height
             (title as NSString).draw(in: textRect, withAttributes: [.font: drawFont, .foregroundColor: color, .paragraphStyle: paragraph])
@@ -749,7 +874,7 @@ final class NetMateChip: NSView {
 /// `.lamp`: a 12 px status dot with a 5 px translucent ring (22 px box).
 final class NetMateLamp: NSView {
     var tone = "idle" { didSet { needsDisplay = true } }
-    override var intrinsicContentSize: NSSize { NSSize(width: 22, height: 22) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 18, height: 18) }
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
@@ -757,13 +882,14 @@ final class NetMateLamp: NSView {
         setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { fatalError("Programmatic view") }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
-        let (color, ring) = NetMateColors.lamp(tone)
+        let (dotColor, haloColor) = NetMateColors.lamp(tone)
         let c = NSPoint(x: bounds.midX, y: bounds.midY)
-        NetMateColors.hex(color).withAlphaComponent(ring).setFill()
-        NSBezierPath(ovalIn: NSRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22)).fill()
-        NetMateColors.hex(color).setFill()
-        NSBezierPath(ovalIn: NSRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)).fill()
+        haloColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 8.5, y: c.y - 8.5, width: 17, height: 17)).fill()
+        dotColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 4.5, y: c.y - 4.5, width: 9, height: 9)).fill()
     }
 }
 
@@ -868,11 +994,11 @@ final class NetMateDeck: NSView {
     }
 }
 
-/// `.mini-card`: a 58×38 card face for an account row; the account in use shows the gold chip.
+/// Status dot for account rows in SettingsPage: green with soft halo when active, muted when standby.
 final class NetMateMiniCard: NSView {
     var on = false { didSet { needsDisplay = true } }
     override var isFlipped: Bool { true }
-    override var intrinsicContentSize: NSSize { NSSize(width: 58, height: 38) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 20, height: 20) }
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
@@ -882,21 +1008,16 @@ final class NetMateMiniCard: NSView {
     required init?(coder: NSCoder) { fatalError("Programmatic view") }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let chip = CGRect(x: 7, y: 9, width: 14, height: 10)
-        if !on {
-            NetMateColors.line.setFill(); NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-            NetMateColors.faint.setFill(); NSBezierPath(roundedRect: chip, xRadius: 2, yRadius: 2).fill()
-            return
+        let c = NSPoint(x: bounds.midX, y: bounds.midY)
+        if on {
+            NetMateColors.okSoft.setFill()
+            NSBezierPath(ovalIn: NSRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18)).fill()
+            NetMateColors.ok.setFill()
+            NSBezierPath(ovalIn: NSRect(x: c.x - 5, y: c.y - 5, width: 10, height: 10)).fill()
+        } else {
+            NetMateColors.dockBorder.setFill()
+            NSBezierPath(ovalIn: NSRect(x: c.x - 5, y: c.y - 5, width: 10, height: 10)).fill()
         }
-        ctx.saveGState()
-        ctx.addPath(CGPath(roundedRect: bounds, cornerWidth: 6, cornerHeight: 6, transform: nil)); ctx.clip()
-        cssLinearGradient(ctx, bounds, angle: 135, NetMateColors.face(dark: NetMateColors.isDark(effectiveAppearance)), [0, 1])
-        ctx.restoreGState()
-        ctx.saveGState()
-        ctx.addPath(CGPath(roundedRect: chip, cornerWidth: 2, cornerHeight: 2, transform: nil)); ctx.clip()
-        cssLinearGradient(ctx, chip, angle: 135, NetMateColors.chip, [0, 1])
-        ctx.restoreGState()
     }
 }
 

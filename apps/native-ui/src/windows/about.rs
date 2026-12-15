@@ -5,69 +5,26 @@ use super::*;
 
 /// 关于页：版本号、签名更新状态和项目链接。
 pub(super) unsafe fn about_page(h: HWND) {
-    // Layout as in linux.rs: a 320×200 version card beside the name, then 核心功能 | 更新检查
-    // over 项目信息.
-    surface(0, 0, 320, 200, Surface::Face(false));
+    // Clean monochrome About header (Control Dock style).
+    surface(0, 0, CW, 88, Surface::Field);
+    let name_w = width_of("NetMate", Font::Title) + 12;
     label(
         h,
         0,
-        (24, 22, 140, 16),
-        "NETMATE",
-        single(Font::Tiny, Ink::FaceSoft),
-    );
-    label(
-        h,
-        0,
-        (164, 22, 132, 16),
-        concat!("v", env!("CARGO_PKG_VERSION")),
-        Look {
-            align: 2,
-            ..single(Font::Mono, Ink::FaceSoft)
-        },
-    );
-    label(
-        h,
-        0,
-        (24, 56, 46, 34),
-        "",
-        Look {
-            shape: Shape::Chip(false),
-            ..Default::default()
-        },
-    );
-    label(
-        h,
-        0,
-        (24, 104, 272, 40),
+        (20, 16, name_w, 30),
         "NetMate",
-        single(Font::Name, Ink::Face),
+        single(Font::Title, Ink::Text),
     );
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    badge(h, 20 + name_w, 20, version, Badge::Auth);
     label(
         h,
         0,
-        (24, 156, 272, 22),
-        "TUST CAMPUS NETWORK",
-        single(Font::Mono, Ink::Face),
+        (20, 52, CW - 40, 20),
+        "天津科技大学校园网自动认证与跨平台 WiFi 守护工具",
+        single(Font::Small, Ink::Secondary),
     );
-    let x = 320 + 36;
-    let names = CW - x;
-    label(
-        h,
-        0,
-        (x, 44, names, 42),
-        "NetMate",
-        single(Font::Name, Ink::Text),
-    );
-    label(
-        h,
-        0,
-        (x, 94, names, 22),
-        "智能 WiFi 管理工具",
-        single(Font::Normal, Ink::Secondary),
-    );
-    let version = concat!("版本 ", env!("CARGO_PKG_VERSION"));
-    badge(h, x, 124, version, Badge::Auth);
-    let top = 200 + 32;
+    let top = 88 + 24;
     // Left column: core features.
     let mut y = heading(h, 0, top, COL, "核心功能", "");
     for item in [

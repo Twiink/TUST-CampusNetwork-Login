@@ -1,13 +1,12 @@
-//! NetMate 页面的 GTK4 实现。
+//! NetMate 页面的 GTK4「主控柱 · Control Dock」实现。
 //!
 //! 本文件是其他原生客户端的行为基准：
-//! - 侧栏包含品牌卡、页面导航和主题开关；
-//! - 首页展示账号卡、恢复进度和实时指标条；
-//! - 设置页编辑 JSON 草稿，再通过后台保存；
-//! - 日志页使用游标分页和虚拟化列表模型。
+//! - 左侧常驻 316px 实体连接主控柱：状态灯、实体滑动主开关、账号与心跳进度、底部保留的 Cairo 日夜动画开关；
+//! - 右侧顶置极简下划线标签栏（运行状态 / 配置设置 / 运行日志 / 关于）与单色工作区；
+//! - 设置页编辑草稿后防抖保存；日志页使用游标分页与虚拟化列表。
 //!
-//! 只有渲染页面变化时才重建控件树；倒计时、信号值等高频变化标签会被保留并
-//! 原地更新，避免每个心跳都重建整棵树造成闪烁和输入焦点丢失。
+//! 只有渲染页面或结构签名变化时才重建控件树；倒计时和心跳进度条原地更新，
+//! 避免闪烁和输入焦点丢失。
 
 use crate::client::{self, Event};
 use gtk::{gio, glib, prelude::*};
@@ -35,10 +34,15 @@ use widgets::*;
 
 struct Ui {
     window: gtk::ApplicationWindow,
+    dock_led: gtk::Box,
+    dock_body: gtk::Box,
+    dock_signature: String,
+    /// Persistent dock countdowns: `(label, optional heartbeat progress bar, is_heartbeat)`.
+    dock_countdowns: Vec<(gtk::Label, Option<gtk::ProgressBar>, bool)>,
     body: gtk::Box,
     home: gtk::Box,
     home_signature: String,
-    /// Countdown labels on the home page; `true` reads the heartbeat deadline, `false` the retry deadline.
+    /// Home page countdown labels; `true` reads the heartbeat deadline, `false` the retry deadline.
     countdowns: Vec<(gtk::Label, bool)>,
     ticking: bool,
     scan: Value,
@@ -72,10 +76,8 @@ struct Ui {
     log_generation: u64,
     log_model: gtk::StringList,
 }
+
 /// 创建 GTK 应用、加载 CSS、订阅后台并显示第一页。
-///
-/// GTK 的 activate 信号也用于重新呈现已有窗口，因此用户重复启动界面时
-/// 不会创建第二个窗口。
 pub fn run() {
     let app = gtk::Application::builder()
         .application_id("com.netmate.native.ui")
@@ -89,7 +91,7 @@ pub fn run() {
             .application(app)
             .title("NetMate")
             .default_width(1100)
-            .default_height(820)
+            .default_height(800)
             .build();
         window.add_css_class("netmate");
         let dark = crate::theme::saved_dark().unwrap_or_else(|| {
@@ -109,114 +111,48 @@ pub fn run() {
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_application_prefer_dark_theme(dark);
         }
+
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        sidebar.add_css_class("rail");
-        sidebar.set_width_request(200);
-        // Brand: a small card with its chip, the same object as the home page's account card.
-        let brand = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        brand.add_css_class("brand");
-        let brand_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        brand_card.add_css_class("brand-card");
-        brand_card.set_size_request(30, 21);
-        brand_card.set_valign(gtk::Align::Center);
-        let brand_chip = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        brand_chip.add_css_class("brand-chip");
-        brand_chip.set_size_request(9, 7);
-        brand_chip.set_halign(gtk::Align::Start);
-        brand_chip.set_valign(gtk::Align::Start);
-        brand_card.append(&brand_chip);
-        brand.append(&brand_card);
-        let brand_text = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        brand_text.set_valign(gtk::Align::Center);
-        text(&brand_text, "NetMate", &["brand-name"]);
-        text(&brand_text, "天津科技大学校园网", &["brand-sub"]);
-        brand.append(&brand_text);
-        sidebar.append(&brand);
-        let navs = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        navs.add_css_class("navs");
-        sidebar.append(&navs);
-        root.append(&sidebar);
-        let main = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        main.set_hexpand(true);
-        main.set_vexpand(true);
-        main.add_css_class("main-content");
-        root.append(&main);
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 16);
-        body.set_vexpand(true);
-        main.append(&body);
-        let feedback = gtk::Label::new(None);
-        feedback.set_xalign(0.0);
-        feedback.set_wrap(true);
-        feedback.set_selectable(true);
-        feedback.add_css_class("secondary");
-        main.append(&feedback);
-        window.set_child(Some(&root));
-        let (tx, rx) = client::start();
-        let state = Rc::new(RefCell::new(Ui {
-            window: window.clone(),
-            body,
-            home: gtk::Box::new(gtk::Orientation::Vertical, 0),
-            home_signature: String::new(),
-            countdowns: vec![],
-            ticking: false,
-            scan: Value::Null,
-            scanning: false,
-            scan_button: None,
-            drafts: HashMap::new(),
-            clear_on_save: vec![],
-            saving: false,
-            edits: vec![],
-            update: json!({}),
-            update_poll: false,
-            update_label: gtk::Label::new(None),
-            update_actions: gtk::Box::new(gtk::Orientation::Horizontal, 8),
-            scroll: None,
-            rendered_page: String::new(),
-            navigation: vec![],
-            feedback,
-            tx,
-            config: Value::Null,
-            network: Value::Null,
-            page: "运行状态".into(),
-            query: LogQuery::default(),
-            cursors: vec![],
-            next: None,
-            log_entries: vec![],
-            log_count: gtk::Label::new(None),
-            log_empty: gtk::Label::new(None),
-            log_generation: 0,
-            log_model: gtk::StringList::new(&[]),
-        }));
-        for (page, title, icon) in [
-            ("运行状态", "运行状态", "network-workgroup-symbolic"),
-            ("配置设置", "配置设置", "emblem-system-symbolic"),
-            ("日志", "运行日志", "text-x-generic-symbolic"),
-            ("关于", "关于", "help-about-symbolic"),
-        ] {
-            let item = gtk::ToggleButton::new();
-            item.add_css_class("navigation");
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            let image = gtk::Image::from_icon_name(icon);
-            image.set_pixel_size(18);
-            row.append(&image);
-            row.append(&gtk::Label::new(Some(title)));
-            item.set_child(Some(&row));
-            item.update_property(&[gtk::accessible::Property::Label(title)]);
-            let ui = state.clone();
-            item.connect_clicked(move |_| {
-                ui.borrow_mut().page = page.into();
-                render(&ui);
-            });
-            navs.append(&item);
-            state.borrow_mut().navigation.push((page.into(), item));
-        }
+
+        // =====================================================================
+        // Left: Persistent 316px Control Dock
+        // =====================================================================
+        let dock = gtk::Box::new(gtk::Orientation::Vertical, 16);
+        dock.add_css_class("dock");
+        dock.set_width_request(316);
+        dock.set_hexpand(false);
+
+        let brand = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        brand.add_css_class("dock-brand");
+        let dock_led = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dock_led.add_css_class("dock-led");
+        dock_led.set_size_request(9, 9);
+        dock_led.set_valign(gtk::Align::Center);
+        brand.append(&dock_led);
+        let brand_name = text(&brand, "NetMate", &["brand-name"]);
+        brand_name.set_valign(gtk::Align::Center);
+        brand_name.set_wrap(false);
+        spacer(&brand);
+        let brand_ver = text(
+            &brand,
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            &["brand-ver"],
+        );
+        brand_ver.set_valign(gtk::Align::Center);
+        brand_ver.set_wrap(false);
+        dock.append(&brand);
+
+        let dock_body = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        dock.append(&dock_body);
+
         let space = gtk::Box::new(gtk::Orientation::Vertical, 0);
         space.set_vexpand(true);
-        sidebar.append(&space);
+        dock.append(&space);
+
+        // Preserved Cairo animated Day/Night toggle in the dock footer
         let appearance = gtk::ToggleButton::new();
         appearance.add_css_class("theme-switch");
-        appearance.set_halign(gtk::Align::Center);
+        appearance.set_valign(gtk::Align::Center);
         appearance.set_cursor_from_name(Some("pointer"));
         appearance.set_active(dark);
         let anim = Rc::new(RefCell::new(Toggle {
@@ -251,6 +187,110 @@ pub fn run() {
         }
         appearance.add_controller(motion);
         theme_accessibility(&appearance, dark);
+
+        let foot = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        foot.add_css_class("dock-foot");
+        let caption = gtk::Label::new(Some("白天 / 黑夜"));
+        caption.add_css_class("rail-caption");
+        caption.set_valign(gtk::Align::Center);
+        foot.append(&caption);
+        spacer(&foot);
+        foot.append(&appearance);
+        dock.append(&foot);
+        root.append(&dock);
+
+        // =====================================================================
+        // Right: Top Underline Tab Bar + Clean Monochrome Workspace
+        // =====================================================================
+        let workspace = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        workspace.set_hexpand(true);
+        workspace.set_vexpand(true);
+        workspace.add_css_class("workspace");
+
+        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+        tabs.add_css_class("work-tabs");
+        workspace.append(&tabs);
+
+        let main = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        main.set_hexpand(true);
+        main.set_vexpand(true);
+        main.add_css_class("main-content");
+        workspace.append(&main);
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 16);
+        body.set_vexpand(true);
+        main.append(&body);
+
+        let feedback = gtk::Label::new(None);
+        feedback.set_xalign(0.0);
+        feedback.set_wrap(true);
+        feedback.set_selectable(true);
+        feedback.add_css_class("secondary");
+        feedback.add_css_class("small");
+        main.append(&feedback);
+
+        root.append(&workspace);
+        window.set_child(Some(&root));
+
+        let (tx, rx) = client::start();
+        let state = Rc::new(RefCell::new(Ui {
+            window: window.clone(),
+            dock_led,
+            dock_body,
+            dock_signature: String::new(),
+            dock_countdowns: vec![],
+            body,
+            home: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            home_signature: String::new(),
+            countdowns: vec![],
+            ticking: false,
+            scan: Value::Null,
+            scanning: false,
+            scan_button: None,
+            drafts: HashMap::new(),
+            clear_on_save: vec![],
+            saving: false,
+            edits: vec![],
+            update: json!({}),
+            update_poll: false,
+            update_label: gtk::Label::new(None),
+            update_actions: gtk::Box::new(gtk::Orientation::Horizontal, 8),
+            scroll: None,
+            rendered_page: String::new(),
+            navigation: vec![],
+            feedback,
+            tx,
+            config: Value::Null,
+            network: Value::Null,
+            page: "运行状态".into(),
+            query: LogQuery::default(),
+            cursors: vec![],
+            next: None,
+            log_entries: vec![],
+            log_count: gtk::Label::new(None),
+            log_empty: gtk::Label::new(None),
+            log_generation: 0,
+            log_model: gtk::StringList::new(&[]),
+        }));
+
+        for (page, title) in [
+            ("运行状态", "运行状态"),
+            ("配置设置", "配置设置"),
+            ("日志", "运行日志"),
+            ("关于", "关于"),
+        ] {
+            let item = gtk::ToggleButton::with_label(title);
+            item.add_css_class("navigation");
+            item.update_property(&[gtk::accessible::Property::Label(title)]);
+            let ui = state.clone();
+            item.connect_clicked(move |_| {
+                ui.borrow_mut().page = page.into();
+                render(&ui);
+            });
+            tabs.append(&item);
+            state.borrow_mut().navigation.push((page.into(), item));
+        }
+
         let weak = Rc::downgrade(&state);
         let area = drawing.downgrade();
         let css_provider = provider.clone();
@@ -274,14 +314,7 @@ pub fn run() {
             }
             crate::theme::save_later(dark, client::report);
         });
-        let foot = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        foot.add_css_class("rail-foot");
-        foot.append(&appearance);
-        let caption = gtk::Label::new(Some("白天 / 黑夜"));
-        caption.add_css_class("rail-caption");
-        caption.set_halign(gtk::Align::Center);
-        foot.append(&caption);
-        sidebar.append(&foot);
+
         glib::spawn_future_local({
             let state = state.clone();
             async move {
@@ -300,7 +333,6 @@ pub fn run() {
         app.add_action(&quit);
         let ready = Rc::new(std::cell::Cell::new(false));
         let weak = Rc::downgrade(&state);
-        // Reports the first painted frame with a config once; the handler then goes away.
         let painting = Rc::new(RefCell::new(
             None::<(gtk::gdk::FrameClock, glib::SignalHandlerId)>,
         ));
@@ -308,7 +340,6 @@ pub fn run() {
             if ready.get() {
                 return;
             }
-            // A remapped surface may get a new clock; move the handler onto it.
             if let Some((old, id)) = painting.borrow_mut().take() {
                 old.disconnect(id);
             }
@@ -339,6 +370,7 @@ pub fn run() {
                 *painting.borrow_mut() = Some((clock, id));
             }
         });
+        refresh_dock(&state);
         send(&state, Command::Config);
         window.present();
     });
@@ -387,10 +419,7 @@ fn go(state: &Rc<RefCell<Ui>>, page: &str) {
     render(state);
 }
 
-/// 仅在页面身份变化时重建当前页。
-///
-/// 同一页面上的快照更新会原地修补控件；本函数是较慢的结构性路径，
-/// 只在导航切换或配置结构变化时调用。
+/// 仅在页面身份变化时重建右侧工作区。左侧主控柱常驻并按自身签名增量更新。
 fn render(state: &Rc<RefCell<Ui>>) {
     let (body, page) = {
         let ui = state.borrow();
@@ -418,11 +447,11 @@ fn render(state: &Rc<RefCell<Ui>>) {
         ui.scroll = None;
         ui.rendered_page = page.clone();
     }
+    refresh_dock(state);
     match page.as_str() {
         "运行状态" => {
-            page_title(&body, "运行状态");
             let (scroll, content) = scrolled(&body);
-            let home = named(&content, "网络连接状态", 22);
+            let home = named(&content, "网络连接状态", 20);
             let mut ui = state.borrow_mut();
             ui.home = home;
             ui.scroll = Some(scroll);
@@ -431,7 +460,7 @@ fn render(state: &Rc<RefCell<Ui>>) {
         }
         "配置设置" => {
             let heading = page_title(&body, "配置设置");
-            heading.set_spacing(14);
+            heading.set_spacing(12);
             text(&heading, "修改后立即保存并生效", &["page-subtitle"])
                 .set_valign(gtk::Align::Center);
             let (scroll, content) = scrolled(&body);
@@ -441,7 +470,6 @@ fn render(state: &Rc<RefCell<Ui>>) {
         }
         "日志" => logs_page(state, &body),
         _ => {
-            page_title(&body, "关于");
             let (scroll, content) = scrolled(&body);
             about_page(state, &content);
             state.borrow_mut().scroll = Some(scroll);
@@ -478,6 +506,7 @@ fn apply_state(state: &Rc<RefCell<Ui>>, v: Value) {
     if stale {
         return;
     }
+    refresh_dock(state);
     refresh_home(state);
     if reload_config {
         send(state, Command::Config);
@@ -486,6 +515,7 @@ fn apply_state(state: &Rc<RefCell<Ui>>, v: Value) {
         send(state, Command::Logs(query));
     }
 }
+
 /// Only the failed command's pending flag is reset; a lost subscription changes no flag.
 fn on_error(state: &Rc<RefCell<Ui>>, command: Option<Command>, error: &str) {
     let (saving, scanning, checking) = {
@@ -520,6 +550,7 @@ fn on_error(state: &Rc<RefCell<Ui>>, command: Option<Command>, error: &str) {
         update_view(state);
     }
 }
+
 fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
     match command {
         Command::UiReady { .. } => {}
@@ -538,6 +569,7 @@ fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
                 ui.page.clone()
             };
             flush(state);
+            refresh_dock(state);
             if page == "运行状态" && state.borrow().rendered_page == page {
                 refresh_home(state);
             } else if page != "日志" {
@@ -575,7 +607,6 @@ fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
                     value["total"].as_u64().unwrap_or(0),
                 )
             };
-            // The list binds rows from `log_entries`, so the model changes only after the borrow ends.
             let (model, rows, total) = total;
             let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
             model.splice(0, model.n_items(), &rows);
@@ -640,43 +671,55 @@ fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
     }
 }
 
-/// 将 `netmate.css` 中的颜色 token 展开为具体色值，避免依赖 GTK 4.16+ 的
-/// CSS custom properties，从而兼容 Ubuntu 24.04 LTS、Debian 13、Fedora 等 GTK 4.10+ 环境。
+/// 将 `netmate.css` 中的颜色 token 展开为具体色值，兼容 GTK 4.10+。
 fn render_stylesheet(dark: bool) -> String {
-    const TOKENS: [(&str, &str, &str); 26] = [
-        ("var(--ground)", "#ecebe6", "#14181c"),
-        ("var(--field)", "#f6f5f1", "#1b2026"),
-        ("var(--line)", "#d6d4cd", "#2a3138"),
-        ("var(--ink)", "#1d2329", "#e8e6df"),
-        ("var(--text)", "#1d2329", "#e8e6df"),
-        ("var(--text-2)", "#5c636a", "#9aa1a7"),
-        ("var(--faint)", "#b5b2aa", "#3a434c"),
-        ("var(--gold)", "#c9a24a", "#d9b85e"),
-        ("var(--gold-text)", "#87661c", "#d9b85e"),
+    const TOKENS: [(&str, &str, &str); 23] = [
+        ("var(--ground)", "#ffffff", "#121418"),
+        ("var(--dock)", "#ecedf0", "#0b0d10"),
+        ("var(--dock-card)", "#ffffff", "#16191f"),
+        ("var(--dock-border)", "#d9dce2", "#232832"),
+        ("var(--field)", "#f6f7f9", "#181b21"),
+        ("var(--line)", "#e6e8ec", "#21252e"),
+        ("var(--ink)", "#111317", "#f0f2f5"),
+        ("var(--text)", "#111317", "#f0f2f5"),
+        ("var(--text-2)", "#5a606d", "#959ca9"),
+        ("var(--faint)", "#8d94a2", "#5e6573"),
+        ("var(--primary)", "#14161a", "#f0f2f5"),
+        ("var(--on-primary)", "#ffffff", "#111317"),
+        ("var(--ok)", "#0f9d58", "#34d399"),
         (
-            "var(--gold-soft)",
-            "rgba(201, 162, 74, 0.18)",
-            "rgba(217, 184, 94, 0.16)",
+            "var(--ok-soft)",
+            "rgba(15, 157, 88, 0.11)",
+            "rgba(52, 211, 153, 0.14)",
         ),
-        ("var(--ok)", "#2f7d5b", "#5cc795"),
-        ("var(--warn)", "#9a5f0c", "#e8a94e"),
-        ("var(--bad)", "#b8372b", "#f07b6e"),
-        ("var(--rail)", "#1d2329", "#0d1013"),
-        ("var(--rail-2)", "#2b333b", "#1d2329"),
-        ("var(--rail-text)", "#e8e6df", "#e8e6df"),
-        ("var(--rail-text-2)", "#9aa1a7", "#9aa1a7"),
-        ("var(--face-a)", "#26313b", "#323d47"),
-        ("var(--face-b)", "#1a2128", "#232a32"),
-        ("var(--face-text)", "#f1efe8", "#f1efe8"),
-        ("var(--face-text-2)", "#a9afb5", "#a9afb5"),
-        ("var(--deck-1)", "#cfcdc6", "#262c33"),
-        ("var(--deck-2)", "#dddbd5", "#1f252b"),
-        ("var(--primary)", "#1d2329", "#d9b85e"),
-        ("var(--on-primary)", "#ffffff", "#1a1606"),
+        ("var(--warn)", "#d97706", "#fbbf24"),
+        (
+            "var(--warn-soft)",
+            "rgba(217, 119, 6, 0.12)",
+            "rgba(251, 191, 36, 0.14)",
+        ),
+        ("var(--bad)", "#d92d20", "#f87171"),
+        (
+            "var(--bad-soft)",
+            "rgba(217, 45, 32, 0.10)",
+            "rgba(248, 113, 113, 0.14)",
+        ),
+        ("var(--breaker-on)", "#15181d", "#232833"),
+        ("var(--breaker-off)", "#dce0e7", "#171a20"),
+        (
+            "var(--focus-ring)",
+            "rgba(17, 19, 23, 0.14)",
+            "rgba(240, 242, 245, 0.18)",
+        ),
+        (
+            "var(--card-shadow)",
+            "rgba(15, 18, 25, 0.05)",
+            "rgba(0, 0, 0, 0.28)",
+        ),
         (
             "var(--popover-shadow)",
-            "rgba(29, 35, 41, 0.18)",
-            "rgba(0, 0, 0, 0.5)",
+            "rgba(15, 18, 25, 0.16)",
+            "rgba(0, 0, 0, 0.50)",
         ),
     ];
     let mut css = include_str!("../netmate.css").to_string();
@@ -692,7 +735,7 @@ mod tests {
 
     #[test]
     fn stylesheet_resolves_all_tokens_for_gtk4_compat() {
-        for (dark, expected_ground) in [(false, "#ecebe6"), (true, "#14181c")] {
+        for (dark, expected_ground) in [(false, "#ffffff"), (true, "#121418")] {
             let css = render_stylesheet(dark);
             assert!(
                 !css.contains("var(--"),

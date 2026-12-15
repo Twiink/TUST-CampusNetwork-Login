@@ -237,14 +237,14 @@ pub(super) fn remove_wifi(id: Value) {
     });
 }
 pub(super) fn toggle_y(height: i32, dpi: u32) -> i32 {
-    (height * 96 / dpi as i32 - 96).max(300)
+    (height * 96 / dpi as i32 - 64).max(430)
 }
 /// Device rectangle of a control for the current client size and scroll offset.
 pub(super) fn place(c: &Control, root: RECT, dpi: u32, scroll: i32) -> (i32, i32, i32, i32) {
     if c.fixed {
         let y = match c.id {
             901 => toggle_y(root.bottom, dpi),
-            903 => toggle_y(root.bottom, dpi) + appearance::TOGGLE_BOX.1 + 8,
+            903 => toggle_y(root.bottom, dpi) + 14,
             _ => c.y,
         };
         (

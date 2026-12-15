@@ -1,99 +1,247 @@
-/* NetMate「校园一卡通」. Visual authority: design/netmate-card.html (2026-10-31).
-   Colour tokens are expanded by `render_stylesheet` in linux.rs for light/dark
+/* NetMate「主控柱 · Control Dock」.
+   Colour tokens are expanded by `render_stylesheet` in linux/mod.rs for light/dark
    so the sheet remains compatible with GTK 4.10+ (no GTK 4.16 CSS custom properties required).
-   The day/night switch is drawn by Cairo in linux.rs and is not part of this sheet. */
+   The animated day/night switch is drawn by Cairo in linux/toggle.rs and is preserved intact. */
 window.netmate {
   color: var(--text);
   background-color: var(--ground);
   font-family: 'Noto Sans CJK SC', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
   font-size: 14px;
-  transition: background-color 0.3s ease;
+  transition: background-color 0.28s ease;
 }
 .netmate selection {
-  color: #1a1606;
-  background-color: #c9a24a;
+  color: var(--on-primary);
+  background-color: var(--primary);
 }
 .netmate scrollbar slider {
   min-width: 6px;
   min-height: 6px;
   border-radius: 3px;
-  background-color: var(--line);
+  background-color: var(--dock-border);
 }
 
-/* Rail: ink column, a small card as the brand, hairlines above the items and the foot. */
-.netmate .rail {
-  padding: 26px 14px 20px;
-  color: var(--rail-text);
-  background-color: var(--rail);
-  transition: background-color 0.3s ease;
+/* =========================================================================
+   Persistent Left Control Dock (316px): Leica monochrome hardware column.
+   ========================================================================= */
+.netmate .dock {
+  padding: 22px 20px 20px;
+  color: var(--text);
+  background-color: var(--dock);
+  border-right: 1px solid var(--dock-border);
+  transition: background-color 0.28s ease, border-color 0.28s ease;
 }
-.netmate .brand {
-  min-height: 40px;
-  padding: 0 10px;
+.netmate .dock-brand {
+  min-height: 28px;
 }
-.netmate .brand-card {
-  border-radius: 4px;
-  background-image: linear-gradient(135deg, #3a4651, #2a333c);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+.netmate .dock-led {
+  min-width: 9px;
+  min-height: 9px;
+  border-radius: 50%;
+  background-color: var(--faint);
+  box-shadow: 0 0 0 4px var(--field);
 }
-.netmate .brand-chip {
-  margin: 6px 0 0 5px;
-  border-radius: 2px;
-  background-image: linear-gradient(135deg, #ecd48c, #b88f35);
+.netmate .dock-led.ok {
+  background-color: var(--ok);
+  box-shadow: 0 0 0 4px var(--ok-soft);
+}
+.netmate .dock-led.warn {
+  background-color: var(--warn);
+  box-shadow: 0 0 0 4px var(--warn-soft);
+}
+.netmate .dock-led.bad {
+  background-color: var(--bad);
+  box-shadow: 0 0 0 4px var(--bad-soft);
 }
 .netmate .brand-name {
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
 }
-.netmate .brand-sub {
-  font-size: 11.5px;
-  color: var(--rail-text-2);
+.netmate .brand-ver {
+  font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+  font-size: 11px;
+  color: var(--faint);
 }
-.netmate .navs {
-  margin-top: 22px;
-  padding-top: 18px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+
+/* Master Breaker Slab inside Dock */
+.netmate .breaker {
+  padding: 18px;
+  border-radius: 14px;
+  background-color: var(--dock-card);
+  border: 1px solid var(--dock-border);
+  box-shadow: 0 2px 8px var(--card-shadow);
+  transition: background-color 0.28s ease, border-color 0.28s ease;
 }
-.netmate button.navigation,
-.netmate.dark button.navigation {
+.netmate .breaker-ssid {
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.netmate .breaker-state {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.netmate .breaker-state.ok {
+  color: var(--ok);
+}
+.netmate .breaker-state.warn {
+  color: var(--warn);
+}
+.netmate .breaker-state.bad {
+  color: var(--bad);
+}
+
+/* Miniature 4-bar signal strength graphic */
+.netmate .sig-bar {
+  min-width: 4px;
+  border-radius: 2px;
+  background-color: var(--line);
+}
+.netmate .sig-bar.on {
+  background-color: var(--text);
+}
+
+/* Physical Horizontal Slide-Breaker Button */
+.netmate button.master-switch,
+.netmate.dark button.master-switch {
+  min-height: 52px;
+  padding: 4px;
+  border-radius: 11px;
+  border: 1px solid var(--dock-border);
+  background-color: var(--breaker-off);
+  box-shadow: none;
+  transition: background-color 0.22s ease, border-color 0.22s ease;
+}
+.netmate button.master-switch:hover {
+  border-color: var(--text-2);
+}
+.netmate button.master-switch.is-on,
+.netmate.dark button.master-switch.is-on {
+  background-color: var(--breaker-on);
+  border-color: var(--breaker-on);
+}
+.netmate button.master-switch.is-busy,
+.netmate.dark button.master-switch.is-busy {
+  background-color: var(--warn-soft);
+  border-color: var(--warn);
+}
+.netmate .ms-thumb {
   min-height: 42px;
+  min-width: 114px;
   padding: 0 12px;
   border-radius: 8px;
+  background-color: #ffffff;
+  color: #111317;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+.netmate .ms-thumb-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #111317;
+}
+.netmate .ms-dot {
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: 50%;
+  background-color: var(--faint);
+}
+.netmate .ms-dot.ok {
+  background-color: var(--ok);
+}
+.netmate .ms-dot.warn {
+  background-color: var(--warn);
+}
+.netmate .ms-dot.bad {
+  background-color: var(--bad);
+}
+.netmate .ms-ghost {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  padding: 0 10px;
+}
+.netmate button.master-switch.is-on .ms-ghost {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.netmate .breaker-foot {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.netmate progressbar.stripe trough,
+.netmate progressbar.stripe progress {
+  min-height: 4px;
+  border-radius: 2px;
+}
+.netmate progressbar.stripe trough {
   border: none;
-  box-shadow: none;
-  color: var(--rail-text-2);
-  background-color: transparent;
-  font-size: 15px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  transition:
-    background-color 0.15s ease,
-    color 0.15s ease;
+  background-color: var(--line);
 }
-.netmate button.navigation:hover {
-  color: var(--rail-text);
-  background-color: rgba(255, 255, 255, 0.05);
+.netmate progressbar.stripe progress {
+  background-color: var(--warn);
 }
-.netmate button.navigation:checked {
-  color: #ffffff;
-  background-color: var(--rail-2);
+
+/* Compact Account & Heartbeat Card inside Dock */
+.netmate .dock-mini {
+  padding: 13px 15px;
+  border-radius: 12px;
+  background-color: var(--dock-card);
+  border: 1px solid var(--dock-border);
+  transition: background-color 0.28s ease, border-color 0.28s ease;
+}
+.netmate .dm-key {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.netmate .dm-val {
+  font-size: 12.5px;
   font-weight: 600;
 }
-.netmate button.navigation:checked image {
-  color: var(--gold);
+.netmate .dm-hb-row {
+  margin-top: 4px;
 }
-.netmate button.navigation:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: -2px;
+.netmate .dm-hb-lbl {
+  font-size: 11px;
+  color: var(--faint);
 }
-.netmate .rail-foot {
-  padding-top: 18px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+.netmate progressbar.hb-bar trough,
+.netmate progressbar.hb-bar progress {
+  min-height: 3px;
+  border-radius: 99px;
+}
+.netmate progressbar.hb-bar trough {
+  border: none;
+  background-color: var(--line);
+}
+.netmate progressbar.hb-bar progress {
+  background-color: var(--text);
+}
+
+.netmate .dock-pause {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--warn-soft);
+  border: 1px solid var(--warn);
+}
+.netmate .dock-pause-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--warn);
+}
+
+/* Dock Footer with preserved Day/Night Switch */
+.netmate .dock-foot {
+  padding-top: 14px;
+  border-top: 1px solid var(--dock-border);
 }
 .netmate .rail-caption {
   font-size: 12px;
-  color: var(--rail-text-2);
+  font-weight: 500;
+  color: var(--text-2);
 }
 /* The toggle is fully drawn by Cairo; the button itself stays invisible. */
 .netmate button.theme-switch,
@@ -109,25 +257,38 @@ window.netmate {
   box-shadow: none;
 }
 .netmate button.theme-switch:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: -1px;
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
-/* Main column and page headings. */
+/* =========================================================================
+   Right Workspace: Clean Underline Top Tab Bar + Calm Monochrome Canvas.
+   ========================================================================= */
+.netmate .workspace {
+  background-color: var(--ground);
+  transition: background-color 0.28s ease;
+}
+.netmate .work-tabs {
+  min-height: 54px;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* Main column and page headings */
 .netmate .main-content {
-  padding: 26px 32px 24px;
+  padding: 22px 28px 20px;
 }
 .netmate .page-title-row {
-  min-height: 40px;
-  margin-bottom: 8px;
+  min-height: 32px;
+  margin-bottom: 4px;
 }
 .netmate .page-title {
-  font-size: 22px;
+  font-size: 19px;
   font-weight: 700;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.01em;
 }
 .netmate .page-subtitle {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-2);
 }
 .netmate .page-content {
@@ -137,18 +298,19 @@ window.netmate {
   color: var(--text-2);
 }
 
-/* Sections: ink title rule and hairline rows, no card containers. */
+/* Quiet Monochrome Section Headers & Hairline Rows */
 .netmate .sec-title,
 .netmate .panel-head {
-  min-height: 34px;
-  padding-bottom: 6px;
-  border-bottom: 1.5px solid var(--ink);
+  min-height: 30px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
 }
 .netmate .sec-title,
 .netmate .panel-title {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--text-2);
 }
 .netmate .sec-note,
 .netmate .panel-note,
@@ -167,7 +329,7 @@ window.netmate {
   border-bottom: 1px solid var(--line);
 }
 .netmate .kv {
-  min-height: 42px;
+  min-height: 40px;
   padding: 0;
 }
 .netmate .kv-key {
@@ -177,27 +339,25 @@ window.netmate {
   font-weight: 500;
 }
 
-/* Buttons: 34px, radius 8, field fill with a line border. */
+/* Buttons: crisp 7px radius, restrained monochrome */
 .netmate button {
-  min-height: 34px;
-  padding: 0 15px;
-  border-radius: 8px;
-  font-weight: 500;
-  font-size: 13.5px;
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-weight: 600;
+  font-size: 13px;
   color: var(--text);
-  background-color: var(--field);
-  border: 1px solid var(--line);
+  background-color: var(--ground);
+  border: 1px solid var(--dock-border);
   box-shadow: none;
-  transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    color 0.15s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .netmate button:hover {
+  background-color: var(--field);
   border-color: var(--text-2);
 }
 .netmate button:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
 }
 .netmate button.primary {
   color: var(--on-primary);
@@ -205,13 +365,17 @@ window.netmate {
   border-color: var(--primary);
 }
 .netmate button.primary:hover {
-  filter: brightness(1.12);
+  opacity: 0.9;
 }
 .netmate button.danger {
   color: var(--bad);
 }
+.netmate button.danger:hover {
+  background-color: var(--bad-soft);
+  border-color: var(--bad);
+}
 .netmate button.quiet {
-  min-height: 28px;
+  min-height: 26px;
   padding: 0 8px;
   color: var(--text-2);
   background-color: transparent;
@@ -220,6 +384,7 @@ window.netmate {
 .netmate button.quiet:hover {
   color: var(--text);
   background-color: var(--field);
+  border-color: transparent;
 }
 .netmate button.icon-btn {
   min-width: 28px;
@@ -229,14 +394,52 @@ window.netmate {
   color: var(--ok);
 }
 .netmate button.auto-off {
-  color: var(--text-2);
+  color: var(--faint);
 }
 .netmate button:focus-visible {
-  outline: 2px solid var(--gold);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
+.netmate button.toggle.navigation,
+.netmate button.toggle.navigation:hover,
+.netmate button.toggle.navigation:active,
+.netmate button.toggle.navigation:checked,
+.netmate.dark button.toggle.navigation,
+.netmate.dark button.toggle.navigation:hover,
+.netmate.dark button.toggle.navigation:active,
+.netmate.dark button.toggle.navigation:checked {
+  min-height: 53px;
+  padding: 0 4px;
+  margin: 0;
+  border-radius: 0;
+  border: none;
+  border-bottom: 2px solid transparent;
+  box-shadow: none;
+  background: transparent;
+  background-color: transparent;
+  background-image: none;
+  color: var(--faint);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+.netmate button.toggle.navigation:hover,
+.netmate.dark button.toggle.navigation:hover {
+  color: var(--text);
+}
+.netmate button.toggle.navigation:checked,
+.netmate.dark button.toggle.navigation:checked {
+  color: var(--text);
+  border-bottom: 2px solid var(--ink);
+  font-weight: 700;
+}
+.netmate button.toggle.navigation:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -4px;
+}
 
-/* Window controls keep the theme's icons: they are background images, so only clear colours and spacing. */
+/* Window controls preserve native icons */
 .netmate windowcontrols button.close,
 .netmate windowcontrols button.close:hover,
 .netmate windowcontrols button.close:active,
@@ -270,15 +473,15 @@ window.netmate {
   outline: none;
 }
 
-/* Inputs: 34px, radius 8; focus is a gold border with a soft gold ring. */
+/* Inputs & Steppers */
 .netmate entry,
 .netmate spinbutton {
   min-height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
+  padding: 0 11px;
+  border-radius: 7px;
   color: inherit;
   background-color: var(--field);
-  border: 1px solid var(--line);
+  border: 1px solid var(--dock-border);
   box-shadow: none;
 }
 .netmate spinbutton {
@@ -296,7 +499,7 @@ window.netmate {
   padding: 0;
   border: none;
   border-radius: 0;
-  border-left: 1px solid var(--line);
+  border-left: 1px solid var(--dock-border);
   color: var(--text-2);
   background-color: transparent;
   font-size: 16px;
@@ -310,38 +513,36 @@ window.netmate {
 }
 .netmate entry:focus-within,
 .netmate spinbutton:focus-within {
-  border-color: var(--gold);
-  box-shadow: 0 0 0 3px var(--gold-soft);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px var(--focus-ring);
   outline: none;
 }
 .netmate entry > text > placeholder {
-  color: var(--text-2);
+  color: var(--faint);
 }
 .netmate entry > image {
   color: var(--text-2);
 }
 
-/* Dropdowns (运营商 / 导出范围 / 格式): the button looks like an input; the arrow turns while open. */
+/* Dropdowns */
 .netmate dropdown.select > button,
 .netmate.dark dropdown.select > button {
   min-height: 34px;
   min-width: 140px;
   padding: 0 10px 0 12px;
-  border-radius: 8px;
-  font-weight: 400;
+  border-radius: 7px;
+  font-weight: 500;
   color: inherit;
   background-color: var(--field);
-  border: 1px solid var(--line);
-  transition:
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
+  border: 1px solid var(--dock-border);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .netmate dropdown.select > button:hover {
   border-color: var(--text-2);
 }
 .netmate dropdown.select > button:checked {
-  border-color: var(--gold);
-  box-shadow: 0 0 0 3px var(--gold-soft);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 .netmate dropdown.select > button arrow {
   min-width: 16px;
@@ -350,15 +551,15 @@ window.netmate {
   transition: -gtk-icon-transform 0.2s ease;
 }
 .netmate dropdown.select > button:checked arrow {
-  color: var(--gold-text);
+  color: var(--text);
   -gtk-icon-transform: rotate(180deg);
 }
 .netmate dropdown.select popover > contents {
   padding: 5px;
-  border-radius: 10px;
+  border-radius: 9px;
   color: var(--text);
-  background-color: var(--field);
-  border: 1px solid var(--line);
+  background-color: var(--dock-card);
+  border: 1px solid var(--dock-border);
   box-shadow: 0 14px 34px var(--popover-shadow);
 }
 .netmate dropdown.select popover listview,
@@ -376,44 +577,44 @@ window.netmate {
 }
 .netmate dropdown.select popover listview row:hover,
 .netmate dropdown.select popover listview row:focus-visible {
-  background-color: var(--line);
+  background-color: var(--field);
   outline: none;
 }
 .netmate dropdown.select popover listview row image {
-  color: var(--gold-text);
+  color: var(--text);
 }
 .netmate dropdown.select popover listview row:selected {
-  color: var(--gold-text);
-  font-weight: 600;
+  color: var(--text);
+  font-weight: 700;
 }
 
-/* Switches and check boxes. */
+/* Monochrome Switches & Checkboxes */
 .netmate switch {
-  min-width: 40px;
-  min-height: 24px;
+  min-width: 38px;
+  min-height: 22px;
   padding: 0;
-  border-radius: 12px;
+  border-radius: 11px;
   border: none;
-  background-color: var(--line);
-  transition: background-color 0.2s ease;
+  background-color: var(--dock-border);
+  transition: background-color 0.18s ease;
 }
 .netmate switch:checked {
-  background-color: var(--ok);
+  background-color: var(--ink);
 }
 .netmate switch > slider {
-  min-width: 18px;
-  min-height: 18px;
+  min-width: 16px;
+  min-height: 16px;
   margin: 3px;
   border-radius: 50%;
   border: none;
-  background-color: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  background-color: var(--ground);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 .netmate switch > image {
   color: transparent;
 }
 .netmate switch:focus-visible {
-  outline: 2px solid var(--gold);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
 .netmate checkbutton {
@@ -423,7 +624,7 @@ window.netmate {
   min-width: 18px;
   min-height: 18px;
   border-radius: 5px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--dock-border);
   background-color: var(--field);
 }
 .netmate checkbutton check:checked {
@@ -432,20 +633,20 @@ window.netmate {
   border-color: var(--primary);
 }
 
-/* Forms and settings rows. */
+/* Forms and settings rows */
 .netmate .set {
-  min-height: 46px;
+  min-height: 44px;
   padding: 10px 0;
 }
 .netmate .set-label {
   font-weight: 500;
 }
 .netmate .set-desc {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-2);
 }
 .netmate .form {
-  padding: 14px 0 4px;
+  padding: 12px 0 4px;
 }
 .netmate .form-group {
   margin-bottom: 10px;
@@ -454,24 +655,24 @@ window.netmate {
   margin-bottom: 0;
 }
 .netmate .form-label {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-2);
 }
 .netmate .form-heading {
   margin-top: 16px;
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
   color: var(--text-2);
 }
 .netmate .strong {
   font-weight: 600;
 }
 .netmate .small {
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .netmate .tiny {
-  font-size: 12px;
+  font-size: 11.5px;
 }
 .netmate .mono {
   font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
@@ -488,12 +689,14 @@ window.netmate {
   margin-top: 12px;
   padding: 24px;
   border-radius: 10px;
-  border: 1.5px dashed var(--faint);
+  border: 1px dashed var(--dock-border);
+  background-color: var(--field);
 }
 .netmate .warning-box {
   padding: 8px 12px;
   border-radius: 8px;
   color: var(--warn);
+  background-color: var(--warn-soft);
   border: 1px solid var(--warn);
 }
 .netmate .error-text {
@@ -506,22 +709,29 @@ window.netmate {
 }
 .netmate button.choice:checked {
   color: var(--text);
-  border-color: var(--gold);
-  box-shadow: 0 0 0 3px var(--gold-soft);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
-/* Outline tags: no fills; the campus-auth tag is gold. */
+/* Soft Monochrome & Semantic Badges */
 .netmate .badge {
-  min-height: 20px;
-  padding: 0 7px;
-  border-radius: 4px;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
   font-size: 11.5px;
+  font-weight: 600;
   color: var(--text-2);
-  border: 1px solid var(--line);
+  background-color: var(--field);
+  border: none;
 }
 .netmate .badge-auth {
-  color: var(--gold-text);
-  border-color: var(--gold);
+  color: var(--text);
+  background-color: var(--field);
+  border: 1px solid var(--dock-border);
+}
+.netmate .badge-ok {
+  color: var(--ok);
+  background-color: var(--ok-soft);
 }
 .netmate .grade-excellent,
 .netmate .grade-good {
@@ -535,184 +745,46 @@ window.netmate {
   color: var(--bad);
 }
 
-/* Home: the account card deck. The face is 440×276; back cards are pre-placed in linux.rs. */
-.netmate .id-card {
-  border-radius: 16px;
-  color: var(--face-text);
-  background-image: linear-gradient(135deg, var(--face-a), var(--face-b));
-  box-shadow:
-    inset 0 1px rgba(255, 255, 255, 0.06),
-    0 20px 34px -20px rgba(10, 14, 18, 0.6);
-  transition: background-image 0.3s ease;
-}
-.netmate .id-body {
-  padding: 22px 24px;
-}
-.netmate .card-back {
-  border-radius: 15px;
+/* Home Workspace: Notice Callout + 4-column Quiet Metric Strip */
+.netmate .home-notice {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background-color: var(--field);
   border: 1px solid var(--line);
 }
-.netmate .card-back.back-1 {
-  background-color: var(--deck-1);
-}
-.netmate .card-back.back-2 {
-  background-color: var(--deck-2);
-}
-.netmate .id-top {
-  font-size: 11.5px;
-  letter-spacing: 0.12em;
-  color: var(--face-text-2);
-}
-.netmate .chip {
-  margin: 18px 0 14px;
-  border-radius: 7px;
-  background-image: linear-gradient(135deg, #ecd48c, #b88f35);
-}
-.netmate .chip-pad {
-  margin: 8px 15px;
-  border-radius: 3px;
-  border: 1px solid rgba(80, 58, 14, 0.38);
-}
-.netmate .chip-line {
-  margin-top: 16px;
-  border-top: 1px solid rgba(80, 58, 14, 0.38);
-}
-.netmate .id-title {
-  font-size: 34px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-}
-.netmate .lamp {
-  min-width: 12px;
-  min-height: 12px;
-  border-radius: 50%;
-  background-color: #9aa1a7;
-  box-shadow: 0 0 0 5px rgba(154, 161, 167, 0.2);
-}
-.netmate .lamp.ok {
-  background-color: #5cc795;
-  box-shadow: 0 0 0 5px rgba(92, 199, 149, 0.2);
-}
-.netmate .lamp.warn {
-  background-color: #e8a94e;
-  box-shadow: 0 0 0 5px rgba(232, 169, 78, 0.22);
-}
-.netmate .lamp.bad {
-  background-color: #f07b6e;
-  box-shadow: 0 0 0 5px rgba(240, 123, 110, 0.22);
-}
-.netmate .id-number {
-  font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
-  font-size: 19px;
-  letter-spacing: 0.2em;
-  font-feature-settings: 'tnum';
-}
-.netmate .id-number.small-number {
-  font-size: 14px;
-}
-.netmate .id-meta {
-  margin-top: 8px;
-}
-.netmate .id-meta-key {
-  font-size: 11px;
-  color: var(--face-text-2);
-}
-.netmate .id-meta-value {
-  font-size: 13px;
-  font-weight: 500;
-}
-/* The magnetic stripe doubles as the retry progress while recovering. */
-.netmate progressbar.stripe trough,
-.netmate progressbar.stripe progress {
-  min-height: 6px;
-  border-radius: 0;
-}
-.netmate progressbar.stripe trough {
-  border: none;
-  background-color: rgba(255, 255, 255, 0.08);
-}
-.netmate progressbar.stripe progress {
-  background-color: #e8a94e;
-}
-/* Without a WiFi, a rule or an account the card is an empty dashed outline. */
-.netmate .id-card.void {
-  color: var(--text);
-  background-image: none;
-  background-color: transparent;
-  border: 1.5px dashed var(--faint);
-  box-shadow: none;
-}
-.netmate .id-card.void .id-top,
-.netmate .id-card.void .id-meta-key {
-  color: var(--text-2);
-}
-.netmate .id-card.void .chip {
-  background-image: none;
-  background-color: var(--line);
-}
-.netmate .id-card.void .chip-pad,
-.netmate .id-card.void .chip-line {
-  border-color: transparent;
-}
-.netmate .id-card.void .id-number {
-  color: var(--faint);
-}
-
-/* Beside the card: headline, copy, outlined notes and the actions. */
-.netmate .side-title {
-  font-size: 21px;
+.netmate .home-notice-title {
+  font-size: 14.5px;
   font-weight: 700;
 }
-.netmate .side-body {
+.netmate .home-notice-body {
+  font-size: 12.5px;
   color: var(--text-2);
-}
-.netmate .notes flowboxchild {
-  padding: 0;
-  outline: none;
-  background: transparent;
-}
-.netmate .note {
-  padding: 1px 8px;
-  border-radius: 5px;
-  font-size: 12px;
-  color: var(--text-2);
-  border: 1px solid var(--line);
-}
-.netmate .note.gold {
-  color: var(--gold-text);
-  border-color: var(--gold);
-}
-.netmate .note.bad {
-  color: var(--bad);
-  border-color: var(--bad);
-}
-.netmate .acts {
-  margin-top: 2px;
 }
 .netmate .banner {
-  padding: 8px 8px 8px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--gold);
+  padding: 10px 14px;
+  border-radius: 9px;
+  background-color: var(--warn-soft);
+  border: 1px solid var(--warn);
 }
 .netmate .banner-text {
   font-weight: 600;
-  color: var(--gold-text);
+  color: var(--warn);
 }
 .netmate .loading-card {
   padding: 48px 32px;
 }
 .netmate .notice-title {
-  margin-top: 16px;
-  font-size: 20px;
+  margin-top: 14px;
+  font-size: 18px;
   font-weight: 700;
 }
 
-/* Metrics: five cells under an ink rule, split by hairlines. */
 .netmate .metrics {
-  border-top: 1.5px solid var(--ink);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 .netmate .strip-cell {
-  padding: 9px 0 0 0;
+  padding: 14px 14px 14px 0;
 }
 .netmate .strip-cell.divided {
   padding-left: 16px;
@@ -720,11 +792,12 @@ window.netmate {
 }
 .netmate .metric-title {
   font-size: 11.5px;
-  color: var(--text-2);
+  color: var(--faint);
 }
 .netmate .metric-value {
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 700;
+  letter-spacing: -0.02em;
   font-feature-settings: 'tnum';
 }
 .netmate .metric-grade {
@@ -736,14 +809,14 @@ window.netmate {
   font-feature-settings: 'tnum';
 }
 
-/* 网络详情 | 切换 WiFi, and 本轮尝试 when every WiFi failed. */
+/* WiFi Priority Switcher & Failures */
 .netmate .wifi-row {
-  padding: 10px 0;
+  padding: 11px 0;
 }
 .netmate .wifi-rank,
 .netmate .rule-rank {
   font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
-  font-size: 21px;
+  font-size: 14px;
   font-weight: 700;
   font-feature-settings: 'tnum';
 }
@@ -752,7 +825,7 @@ window.netmate {
 }
 .netmate .wifi-row.current .wifi-rank,
 .netmate .rule-rank {
-  color: var(--gold);
+  color: var(--text);
 }
 .netmate .wifi-row-name,
 .netmate .rule-name,
@@ -764,7 +837,10 @@ window.netmate {
   padding: 0 12px;
 }
 .netmate .wifi-current {
-  font-size: 13px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background-color: var(--ok-soft);
+  font-size: 12px;
   font-weight: 600;
   color: var(--ok);
 }
@@ -772,35 +848,31 @@ window.netmate {
   padding: 10px 0;
 }
 
-/* Settings: account rows with a small card face, WiFi rules numbered by priority. */
+/* Settings: Account indicator dot instead of fake mini bank card */
 .netmate .acct {
   padding: 12px 0;
 }
-.netmate .mini-card {
-  border-radius: 6px;
-  background-image: linear-gradient(135deg, var(--face-a), var(--face-b));
+.netmate .acct-dot {
+  min-width: 10px;
+  min-height: 10px;
+  border-radius: 50%;
+  background-color: var(--dock-border);
 }
-.netmate .mini-chip {
-  margin: 9px 0 0 7px;
-  border-radius: 2px;
-  background-image: linear-gradient(135deg, #ecd48c, #b88f35);
-}
-.netmate .mini-card.off {
-  background-image: none;
-  background-color: var(--line);
-}
-.netmate .mini-card.off .mini-chip {
-  background-image: none;
-  background-color: var(--faint);
+.netmate .acct-dot.on {
+  background-color: var(--ok);
+  box-shadow: 0 0 0 4px var(--ok-soft);
 }
 .netmate .acct-name {
   font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 .netmate .inuse {
-  margin-right: 6px;
-  font-size: 12.5px;
+  margin-right: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background-color: var(--ok-soft);
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ok);
 }
@@ -808,20 +880,23 @@ window.netmate {
   padding: 11px 0;
 }
 
-/* About: a version card beside the name, then features | update and project info. */
-.netmate .about-card {
-  min-height: 200px;
-}
-.netmate .about-card .id-title {
-  font-size: 30px;
+/* About: Clean Monochrome Header */
+.netmate .about-hero {
+  padding: 18px 20px;
+  border-radius: 12px;
+  background-color: var(--field);
+  border: 1px solid var(--line);
 }
 .netmate .about-name {
-  font-size: 30px;
-  font-weight: 700;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
 }
 .netmate .version-pill {
-  color: var(--gold-text);
-  border-color: var(--gold);
+  font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+  color: var(--text);
+  background-color: var(--ground);
+  border: 1px solid var(--dock-border);
 }
 .netmate .feature {
   min-height: 40px;
@@ -836,14 +911,14 @@ window.netmate {
   border: none;
   background: transparent;
   box-shadow: none;
-  color: var(--gold-text);
+  color: var(--text);
   font-weight: 600;
 }
 .netmate button.about-link:hover label {
   text-decoration: underline;
 }
 
-/* Logs: tools, level segments, four-column rows under an ink rule, footer. */
+/* Logs: tools, level segments, four-column rows, footer */
 .netmate .logs-toolbar {
   padding: 4px 0 10px;
 }
@@ -880,8 +955,8 @@ window.netmate {
   color: var(--text);
 }
 .netmate button.log-filter:checked {
-  color: var(--ground);
-  background-color: var(--ink);
+  color: var(--on-primary);
+  background-color: var(--primary);
 }
 .netmate .log-count {
   font-feature-settings: 'tnum';
@@ -891,7 +966,7 @@ window.netmate {
   color: inherit;
 }
 .netmate listview.log-list {
-  border-top: 1.5px solid var(--ink);
+  border-top: 1px solid var(--line);
 }
 .netmate listview.log-list row,
 .netmate.dark listview.log-list row {
@@ -905,24 +980,24 @@ window.netmate {
   background-color: var(--field);
 }
 .netmate .log-row {
-  padding: 8px 0;
+  padding: 9px 4px;
 }
 .netmate .log-time,
 .netmate .log-source {
   font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
-  font-size: 12.5px;
-  color: var(--text-2);
+  font-size: 12px;
+  color: var(--faint);
 }
 .netmate .log-time {
-  min-width: 160px;
+  min-width: 156px;
 }
 .netmate .log-level {
   min-width: 46px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
 }
 .netmate .log-source {
-  min-width: 84px;
+  min-width: 78px;
 }
 .netmate .level-info,
 .netmate .level-debug {
@@ -941,7 +1016,7 @@ window.netmate {
   color: var(--bad);
 }
 .netmate .log-message {
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .netmate .logs-empty {
   color: var(--text-2);
@@ -955,7 +1030,7 @@ window.netmate {
   background-color: var(--field);
 }
 
-/* Dialogs. */
+/* Dialogs */
 window.netmate.dialog .dialog-body {
   padding: 24px 28px;
 }
