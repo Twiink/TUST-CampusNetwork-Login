@@ -155,6 +155,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         if let theme = UserDefaults.standard.string(forKey: "netmate.appearance") {
             NSApp.appearance = NSAppearance(named: theme == "dark" ? .darkAqua : .aqua)
         }
+        // 在构建窗口与激活 AppKit 的同时并行拉取初始配置和建立订阅，减少冷启动串行等待。
+        startSubscription()
         NSApp.setActivationPolicy(.regular)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "NetMate"; window.titlebarAppearsTransparent = true; window.minSize = NSSize(width: 980, height: 640)
@@ -238,13 +240,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         pageHost.setContentHuggingPriority(.init(1), for: .vertical)
         refreshDock()
         render(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        startSubscription()
     }
     func startSubscription() {
         // 使用独立线程保留订阅。首次只读一次配置并立即订阅，订阅建立后后台
         // 会推送快照；不再在首屏前串行请求一次重复的 snapshot。
         Thread.detachNewThread { [weak self] in
             var reconnecting = false
+            var retryDelay: TimeInterval = 0.05
             while let self {
                 do {
                     // 重连后旧订阅已关闭，需要先取一次快照；配置也按 revision 重读。
@@ -261,11 +263,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
                         DispatchQueue.main.async { self.configReceived(initial, saved: false) }
                     }
                     reconnecting = true
+                    retryDelay = 0.05
                     try self.client.subscribe { value in DispatchQueue.main.async { self.applyState(value) } }
                 } catch {
                     DispatchQueue.main.async { self.feedback.stringValue = "后台连接中断，正在重连" }
                 }
-                Thread.sleep(forTimeInterval: 1)
+                Thread.sleep(forTimeInterval: retryDelay)
+                retryDelay = min(retryDelay * 2, 1.0)
             }
         }
     }
@@ -355,6 +359,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
             readySent = true
             // 在当前主线程事件中同步完成配置页面构建、布局和显示，再通知后台
             // 写入采样标记；不能仅把 `ui_ready` 异步排队，就假定 AppKit 已完成本帧。
+            refreshDock()
             render()
             window.layoutIfNeeded()
             window.displayIfNeeded()

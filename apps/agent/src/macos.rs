@@ -33,18 +33,19 @@ impl Platform {
             .map(std::path::PathBuf::from)
             .ok_or_else(|| anyhow::anyhow!("用户目录不可用"))?
             .join("Library/LaunchAgents");
-        std::fs::create_dir_all(&dir)?;
         let file = dir.join("com.netmate.native.plist");
         if !enabled {
+            if !file.exists() {
+                return Ok(());
+            }
             let uid = unsafe { libc::geteuid() };
             let _ = std::process::Command::new("/bin/launchctl")
                 .args(["bootout", &format!("gui/{uid}/com.netmate.native")])
                 .status();
-            if file.exists() {
-                std::fs::remove_file(file)?
-            }
+            std::fs::remove_file(file)?;
             return Ok(());
         }
+        std::fs::create_dir_all(&dir)?;
         let exe = std::env::current_exe()?
             .to_string_lossy()
             .replace('&', "&amp;")
