@@ -197,10 +197,12 @@ class MainActivity : Activity() {
     internal fun installInitialPreDraw(){
         if(fullyDrawn||initialPreDraw!=null)return
         awaitingInitialConfig=true
-        val deadline=SystemClock.uptimeMillis()+300L
+        var deadline=0L
         val listener=object:ViewTreeObserver.OnPreDrawListener{
             override fun onPreDraw():Boolean{
-                if(!awaitingInitialConfig||!visible||SystemClock.uptimeMillis()>=deadline){
+                val now=SystemClock.uptimeMillis()
+                if(deadline==0L)deadline=now+1500L
+                if(!awaitingInitialConfig||!visible||now>=deadline){
                     releaseInitialPreDraw()
                     return true
                 }
@@ -209,7 +211,7 @@ class MainActivity : Activity() {
         }
         initialPreDraw=listener
         content.viewTreeObserver.addOnPreDrawListener(listener)
-        asyncHandler.postDelayed(initialPreDrawTimeout,300L)
+        asyncHandler.postDelayed(initialPreDrawTimeout,1500L)
     }
     internal fun releaseInitialPreDraw(){
         awaitingInitialConfig=false

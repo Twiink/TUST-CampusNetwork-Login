@@ -288,6 +288,20 @@ class AndroidStartupSamplingTests(unittest.TestCase):
             ],
         )
 
+    def test_emulator_and_device_startup_budgets(self):
+        # 28 samples at 1200 ms and 2 tail samples at 1850 ms: median=1200, P95=1850
+        samples = [1200] * 28 + [1850, 1900]
+        median, p95, passed_emu = startup_android.evaluate_startup(samples, emulator=True)
+        self.assertEqual((median, p95, passed_emu), (1200, 1850, True))
+        _, _, passed_dev = startup_android.evaluate_startup(samples, emulator=False)
+        self.assertFalse(passed_dev)
+
+        # Emulator still fails if median > 1500 ms or P95 > 2000 ms
+        self.assertFalse(startup_android.evaluate_startup([1550] * 30, emulator=True)[2])
+        self.assertFalse(startup_android.evaluate_startup([1100] * 28 + [2050, 2100], emulator=True)[2])
+        # Real device passes at P95 <= 1500 ms
+        self.assertTrue(startup_android.evaluate_startup([1100] * 28 + [1500, 1520], emulator=False)[2])
+
 
 if __name__ == '__main__':
     unittest.main()
