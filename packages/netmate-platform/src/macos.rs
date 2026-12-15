@@ -8,8 +8,8 @@
 //! 新版 macOS 读取 SSID 需要定位服务授权。`scan_wifi` 的错误信息会明确提示
 //! 检查该权限，而不是返回难以排查的通用失败。
 use crate::{
-    default_route_ipv4, is_usable_ipv4, is_usable_ipv6, Error, NativeNetworkInfo, NativeWifiInfo,
-    Result,
+    Error, NativeNetworkInfo, NativeWifiInfo, Result, default_route_ipv4, is_usable_ipv4,
+    is_usable_ipv6,
 };
 use objc2_core_wlan::{CWChannelBand, CWSecurity, CWWiFiClient};
 use std::collections::HashMap;
