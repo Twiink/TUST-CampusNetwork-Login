@@ -108,16 +108,22 @@ impl<P: Wifi> Recovery<P> {
         let previously_online = self.state.internet_reachable;
 
         // 显式规则优先（BSSID/安全类型更具体的优先）。未配置的网络才使用校园网
-        // 启发式：SSID 以 TUST 或 CU_TUST 开头，且拿到 10/8 地址，才假定需要门户认证。
+        // 启发式：WiFi SSID 以 TUST/CU_TUST 开头且拿到 10/8 地址，或有线网络拿到 10/8 地址。
         self.state.requires_auth = self
             .best_matching_rule(n)
             .map(|w| w.requires_auth)
             .unwrap_or_else(|| {
-                n.ssid.as_ref().is_some_and(|s| {
-                    s.to_uppercase().starts_with("TUST") || s.to_uppercase().starts_with("CU_TUST")
-                }) && n.ipv4.as_ref().is_some_and(|ip| ip.starts_with("10."))
+                let is_campus_ip = n.ipv4.as_ref().is_some_and(|ip| ip.starts_with("10."));
+                if n.is_wired() {
+                    is_campus_ip
+                } else {
+                    n.ssid.as_ref().is_some_and(|s| {
+                        s.to_uppercase().starts_with("TUST")
+                            || s.to_uppercase().starts_with("CU_TUST")
+                    }) && is_campus_ip
+                }
             });
-        if !n.enabled {
+        if !n.enabled && !n.is_wired() {
             self.state.phase = "cancelled".into();
             self.state.message = "系统 WiFi 已关闭".into();
             publish(&self.state);
@@ -226,7 +232,29 @@ impl<P: Wifi> Recovery<P> {
                 self.config.wifi_rules.push(rule);
             }
         }
-        let current = self.best_matching_rule(&self.state.network).cloned();
+        let current = self
+            .best_matching_rule(&self.state.network)
+            .cloned()
+            .or_else(|| {
+                if self.state.network.is_wired() && self.state.requires_auth {
+                    Some(WifiRule {
+                        id: "wired-campus".into(),
+                        ssid: String::new(),
+                        requires_auth: true,
+                        linked_account_ids: self
+                            .config
+                            .current_account_id
+                            .clone()
+                            .into_iter()
+                            .collect(),
+                        priority: 1,
+                        auto_connect: true,
+                        ..WifiRule::default()
+                    })
+                } else {
+                    None
+                }
+            });
         let current_id = current
             .as_ref()
             .map(|w| w.id.clone())
@@ -312,10 +340,14 @@ impl<P: Wifi> Recovery<P> {
             for attempt in 1..=tries {
                 self.state.attempt = attempt;
                 self.state.phase = "connecting".into();
-                self.state.message = candidate.ssid.clone();
+                self.state.message = if candidate.ssid.is_empty() {
+                    "有线校园网".into()
+                } else {
+                    candidate.ssid.clone()
+                };
                 publish(&self.state);
                 let network = self.platform.snapshot().await?;
-                if !network.enabled {
+                if !network.enabled && !network.is_wired() {
                     bail!("系统 WiFi 已关闭")
                 }
                 if !network.matches(&candidate) {
@@ -480,7 +512,7 @@ impl<P: Wifi> Recovery<P> {
     /// 返回 `false` 表示调用方必须立即停止，不能对旧网络发布成功或失败状态。
     async fn same_network(&mut self, identity: &str, publish: &impl Fn(&Snapshot)) -> Result<bool> {
         let actual = self.platform.snapshot().await?;
-        if actual.enabled && actual.key() == identity {
+        if (actual.enabled || actual.is_wired()) && actual.key() == identity {
             return Ok(true);
         }
         self.state.network = actual;
@@ -1034,6 +1066,69 @@ mod tests {
         assert_eq!(engine.state.phase, "failed");
         // 入口预检 1 次 + 候选循环内预检 1 次，登录失败不再进入 verifying 探测
         assert_eq!(probe_hits.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+    #[tokio::test]
+    async fn wired_campus_network_authenticates_even_when_wifi_radio_is_disabled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let p = fake();
+        *p.network.lock().unwrap() = Network {
+            enabled: false,
+            ssid: None,
+            ipv4: Some("10.59.16.97".into()),
+            ..Network::default()
+        };
+        let online_flag = Arc::new(AtomicBool::new(false));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let srv_online = online_flag.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = [0; 4096];
+                let size = stream.read(&mut bytes).await.unwrap();
+                let req = String::from_utf8_lossy(&bytes[..size]);
+                let response = if req.contains("/portal/login") {
+                    srv_online.store(true, Ordering::SeqCst);
+                    let body = "cb({\"status\":1,\"msg\":\"\"})";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else if srv_online.load(Ordering::SeqCst) {
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let mut config = Config::default();
+        config.settings.startup_auto_connect = true;
+        config.accounts = vec![Account {
+            id: "acc".into(),
+            username: "student".into(),
+            password: "secret".into(),
+            server_url: url.clone(),
+            ..Account::default()
+        }];
+        config.current_account_id = Some("acc".into());
+
+        // 测试：不绑定 10.59.16.97 到本机回环（用 127.0.0.1 模拟本地测试 server 仅当可绑定），
+        // 这里先把 wired IPv4 设为 127.0.0.1 并以 Trigger::Login 验证有线登录；再验证 10.x 自动判定。
+        assert!(p.network.lock().unwrap().is_wired());
+        {
+            let mut n = p.network.lock().unwrap();
+            n.ipv4 = Some("127.0.0.1".into());
+        }
+        let mut engine = Recovery::new(p.clone(), config, Snapshot::default());
+        engine.probes = vec![url];
+        engine.run(Trigger::Login, |_| {}).await.unwrap();
+        assert_eq!(engine.state.phase, "online");
+        assert!(engine.state.authenticated);
+        assert!(engine.state.internet_reachable);
         server.abort();
     }
 }

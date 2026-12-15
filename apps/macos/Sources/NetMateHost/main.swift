@@ -16,28 +16,88 @@ import UserNotifications
 import Network
 import NetMateIPC
 final class Host: NSObject,NSApplicationDelegate,CWEventDelegate,CLLocationManagerDelegate {
-    let client=Client();var status:NSStatusItem!;let location=CLLocationManager();let wifi=CWWiFiClient.shared();var lastNotice:UInt64=0;let pathMonitor=NWPathMonitor(requiredInterfaceType:.wifi);var observers=[NSObjectProtocol]()
-    func applicationDidFinishLaunching(_ note:Notification){NSApp.setActivationPolicy(.accessory);status=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength);status.button?.title="NM";let menu=NSMenu();for(title,selector)in[("打开 NetMate",#selector(open)),("立即登录",#selector(login)),("注销并暂停认证",#selector(logout)),("恢复网络",#selector(retry)),("退出 NetMate",#selector(quit))]{let item=NSMenuItem(title:title,action:selector,keyEquivalent:"");item.target=self;menu.addItem(item)};status.menu=menu;location.delegate=self;location.requestWhenInUseAuthorization();wifi.delegate=self
-        // CoreWLAN 的委托注册采用尽力而为策略：缺少定位/网络权限或系统拒绝时
-        // 仍要保留菜单栏和主流程，只上报 monitor_degraded，让后台退回周期检查。
-        pathMonitor.pathUpdateHandler={ [weak self] _ in self?.command("network_changed") };pathMonitor.start(queue:DispatchQueue(label:"netmate-network"))
+    let client=Client();var status:NSStatusItem!;let location=CLLocationManager();let wifi=CWWiFiClient.shared();var lastNotice:UInt64=0;let pathMonitor=NWPathMonitor();var observers=[NSObjectProtocol]();var degradedReported=false
+    var canNotify:Bool { Bundle.main.bundleURL.pathExtension == "app" }
+    func applicationDidFinishLaunching(_ note:Notification){
+        NSApp.setActivationPolicy(.accessory)
+        status=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        status.button?.title="NM"
+        let menu=NSMenu()
+        for(title,selector)in[("打开 NetMate",#selector(open)),("立即登录",#selector(login)),("注销并暂停认证",#selector(logout)),("恢复网络",#selector(retry)),("退出 NetMate",#selector(quit))]{
+            let item=NSMenuItem(title:title,action:selector,keyEquivalent:"")
+            item.target=self
+            menu.addItem(item)
+        }
+        status.menu=menu
+        location.delegate=self
+        location.requestWhenInUseAuthorization()
+        wifi.delegate=self
+        // 同时监听 WiFi 与有线扩展坞网络路径变化，确保有线校园网接入也能立即触发检查。
+        pathMonitor.pathUpdateHandler={ [weak self] _ in self?.command("network_changed") }
+        pathMonitor.start(queue:DispatchQueue(label:"netmate-network"))
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:nil){[weak self]_ in self?.power(true)})
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:nil){[weak self]_ in self?.power(false)})
 
-        for event in [CWEventType.ssidDidChange,.bssidDidChange,.powerDidChange,.linkDidChange]{do{try wifi.startMonitoringEvent(with:event)}catch{command("monitor_degraded")}}
-        UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]){_,_ in}
-        DispatchQueue.global(qos:.utility).async{[weak self]in guard let self else{return};do{try self.client.subscribe{snapshot in DispatchQueue.main.async{if snapshot["phase"] as? String=="exiting"{NSApp.terminate(nil);return};self.status.button?.title=(snapshot["internetReachable"] as? Bool==true) ? "NM ✓":"NM";if let notice=snapshot["notification"] as? [String:Any],let id=notice["id"] as? UInt64,id != self.lastNotice {self.lastNotice=id;let content=UNMutableNotificationContent();content.title=notice["title"] as? String ?? "NetMate";content.body=notice["message"] as? String ?? "";UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:String(id),content:content,trigger:nil))}}}}catch{DispatchQueue.main.async{NSApp.terminate(nil)}}}
+        for event in [CWEventType.ssidDidChange,.bssidDidChange,.powerDidChange,.linkDidChange]{
+            do{ try wifi.startMonitoringEvent(with:event) }catch{ reportDegraded() }
+        }
+        if canNotify {
+            UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]){_,_ in}
+        }
+        startSubscribeLoop()
+    }
+    func startSubscribeLoop() {
+        DispatchQueue.global(qos:.utility).async{[weak self]in
+            var backoff:TimeInterval=0.5
+            while let self {
+                do {
+                    try self.client.subscribe{snapshot in
+                        backoff=0.5
+                        DispatchQueue.main.async{
+                            if snapshot["phase"] as? String=="exiting"{
+                                NSApp.terminate(nil)
+                                return
+                            }
+                            self.status.button?.title=(snapshot["internetReachable"] as? Bool==true) ? "NM ✓":"NM"
+                            if self.canNotify,let notice=snapshot["notification"] as? [String:Any],let id=notice["id"] as? UInt64,id != self.lastNotice {
+                                self.lastNotice=id
+                                let content=UNMutableNotificationContent()
+                                content.title=notice["title"] as? String ?? "NetMate"
+                                content.body=notice["message"] as? String ?? ""
+                                UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:String(id),content:content,trigger:nil))
+                            }
+                        }
+                    }
+                } catch {
+                    // 后台刚启动或短时重连时不应立刻自杀丢菜单栏，按指数退避重试。
+                    Thread.sleep(forTimeInterval:backoff)
+                    backoff=min(backoff*2,4.0)
+                }
+            }
+        }
+    }
+    func reportDegraded(){
+        guard !degradedReported else { return }
+        degradedReported=true
+        command("monitor_degraded")
     }
     func command(_ op:String){DispatchQueue.global(qos:.utility).async{[client]in _=try? client.request(op)}}
     // 休眠/唤醒必须显式通知后台：休眠前要取消正在进行的门户请求，唤醒后则要
     // 立即重新读取网络快照，不能等下一次心跳，否则用户会看到过期的在线状态。
     func power(_ sleeping:Bool){DispatchQueue.global(qos:.utility).async{[client]in _=try? client.request("system_suspend",sleeping)}}
-    @objc func open(){command("open_ui")};@objc func login(){command("login")};@objc func logout(){command("logout")};@objc func retry(){command("retry")};@objc func quit(){command("quit");NSApp.terminate(nil)}
+    @objc func open(){command("open_ui")};@objc func login(){command("login")};@objc func logout(){command("logout")};@objc func retry(){command("retry")}
+    @objc func quit(){
+        // 等待 quit 命令真正发给后台再退出宿主，避免异步发送尚未完成进程即被终止。
+        DispatchQueue.global(qos:.userInitiated).async{[client]in
+            _=try? client.request("quit")
+            DispatchQueue.main.async{ NSApp.terminate(nil) }
+        }
+    }
     func ssidDidChangeForWiFiInterface(withName name:String){command("network_changed")}
     func bssidDidChangeForWiFiInterface(withName name:String){command("network_changed")}
     func powerStateDidChangeForWiFiInterface(withName name:String){command("network_changed")}
     func linkDidChangeForWiFiInterface(withName name:String){command("network_changed")}
-    func clientConnectionInterrupted(){command("monitor_degraded")}
-    func clientConnectionInvalidated(){command("monitor_degraded")}
+    func clientConnectionInterrupted(){reportDegraded()}
+    func clientConnectionInvalidated(){reportDegraded()}
 }
 let delegate=Host();NSApplication.shared.delegate=delegate;NSApplication.shared.run()

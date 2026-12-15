@@ -153,7 +153,7 @@ impl Portal {
             body.extend_from_slice(&b)
         }
         let value = jsonp(std::str::from_utf8(&body)?)?;
-        if value["result"].as_i64() != Some(1) {
+        if value["result"].as_i64() != Some(1) && value["result"].as_str() != Some("1") {
             bail!("注销失败，请重试")
         };
         Ok(())
@@ -187,17 +187,15 @@ pub fn login_url(a: &Account, n: &Network) -> Result<String> {
                 "wlan_user_ip",
                 n.ipv4
                     .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("等待 WiFi 地址"))?,
+                    .ok_or_else(|| anyhow::anyhow!("等待网络地址"))?,
             ),
+            ("wlan_user_ipv6", n.ipv6.as_deref().unwrap_or("")),
             ("wlan_user_mac", "000000000000"),
             ("jsVersion", "4.1.3"),
             ("terminal_type", "3"),
             ("lang", "zh-cn"),
             ("v", "9303"),
         ]);
-        if let Some(ip) = &n.ipv6 {
-            q.append_pair("wlan_user_ipv6", ip);
-        }
     }
     Ok(url
         .as_str()
@@ -234,7 +232,10 @@ pub fn jsonp(body: &str) -> Result<serde_json::Value> {
 pub fn parse_login(body: &str) -> Result<String> {
     let value = jsonp(body)?;
     let msg = value["msg"].as_str().unwrap_or("");
-    if value["status"].as_i64() == Some(1) || msg.contains("已经在线") {
+    let ok_flag = value["status"].as_i64() == Some(1)
+        || value["result"].as_i64() == Some(1)
+        || value["result"].as_str() == Some("1");
+    if ok_flag || msg.contains("已经在线") {
         Ok(if msg.contains("已经在线") {
             "账号已在线"
         } else {
@@ -281,6 +282,7 @@ mod tests {
     #[test]
     fn jsonp_is_data_not_code() {
         assert!(parse_login("dr1005({\"status\":1});").is_ok());
+        assert!(parse_login("dr1005({\"result\":\"1\"});").is_ok());
         assert!(parse_login("cb({\"status\":0,\"msg\":\"已经在线\"})").is_ok());
         assert!(parse_login("cb({\"status\":0})").is_err());
         assert!(parse_login("status:1").is_err());

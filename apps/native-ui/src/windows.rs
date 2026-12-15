@@ -1149,7 +1149,6 @@ pub fn run() {
         if trace_file().is_some() {
             std::panic::set_hook(Box::new(|info| trace(&format!("panic: {info}"))));
         }
-        eprintln!("netmate-ui stderr probe");
         trace("run: enter");
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         InitCommonControls();
@@ -4179,9 +4178,10 @@ unsafe fn about_page(h: HWND) {
         (x + COL - quit, y + 8, quit, 34),
         "退出 NetMate",
         Btn::Danger,
-        |h| {
+        |_h| {
+            // 只发送退出命令，等待后台回推 phase="exiting" 再销毁窗口，
+            // 避免窗口先退出导致异步 IPC 线程未发出 Quit 就被强杀。
             send(Command::Quit);
-            let _ = DestroyWindow(h);
         },
     );
     hairline(x, y + 50, COL);
@@ -4414,15 +4414,40 @@ unsafe fn on_state(h: HWND, v: Value) {
         let _ = DestroyWindow(h);
         return;
     }
-    let refresh = {
+    let (stale, refresh, reload_config, clear_feedback) = {
         let mut s = ui();
-        let refresh = s.page == LOGS
-            && s.query.cursor.is_none()
-            && v["logRevision"] != s.state["logRevision"];
-        s.state = v;
-        refresh.then(|| s.query.clone())
+        let prev_seq = s.state["sequence"].as_u64().unwrap_or(0);
+        let next_seq = v["sequence"].as_u64().unwrap_or(0);
+        if prev_seq > 0 && next_seq > 0 && next_seq < prev_seq {
+            (true, None, false, false)
+        } else {
+            let refresh = s.page == LOGS
+                && s.query.cursor.is_none()
+                && v["logRevision"] != s.state["logRevision"];
+            let reload_config = !s.saving
+                && !s.config.is_null()
+                && v["revision"].is_u64()
+                && v["revision"] != s.config["revision"];
+            let clear_feedback = s.feedback.contains("后台连接");
+            s.state = v;
+            (
+                false,
+                refresh.then(|| s.query.clone()),
+                reload_config,
+                clear_feedback,
+            )
+        }
     };
+    if stale {
+        return;
+    }
+    if clear_feedback {
+        feedback(h, "");
+    }
     refresh_home(h);
+    if reload_config {
+        send(Command::Config);
+    }
     if let Some(query) = refresh {
         send(Command::Logs(query));
     }

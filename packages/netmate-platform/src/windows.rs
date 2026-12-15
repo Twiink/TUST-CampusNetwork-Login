@@ -7,13 +7,17 @@
 //!
 //! Native WiFi 返回变长数组，解析时按原始指针和数量遍历，而不是依赖 Rust 的
 //! 数组边界；否则多网卡机器会在读取第二个适配器时越界或恐慌。
-use crate::{Error, NativeNetworkInfo, NativeWifiInfo, NetworkCallback, Result, Status};
+use crate::{
+    default_route_ipv4, is_usable_ipv4, is_usable_ipv6, Error, NativeNetworkInfo, NativeWifiInfo,
+    NetworkCallback, Result, Status,
+};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
-    GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST,
+    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::NetworkManagement::WiFi::{
     dot11_BSS_type_infrastructure, wlan_interface_state_connected,
@@ -244,36 +248,120 @@ fn matches_wifi_adapter(name: &str, guid: &windows::core::GUID) -> bool {
 }
 
 pub fn network_info() -> Option<NativeNetworkInfo> {
-    adapter_addresses(&connected_wifi_guid()?)
+    let wifi_guid = connected_wifi_guid();
+    if let Some(info) = adapter_addresses(wifi_guid.as_ref()) {
+        return Some(info);
+    }
+    default_route_ipv4().map(|ipv4| NativeNetworkInfo {
+        ipv4: Some(ipv4),
+        ..NativeNetworkInfo::default()
+    })
 }
 
-fn adapter_addresses(wifi_guid: &windows::core::GUID) -> Option<NativeNetworkInfo> {
-    let mut size = 0u32;
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_FRIENDLY_NAME;
-    unsafe {
-        GetAdaptersAddresses(0, flags, None, None, &mut size);
-    }
+fn adapter_addresses(wifi_guid: Option<&windows::core::GUID>) -> Option<NativeNetworkInfo> {
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut size = 16 * 1024u32;
     let mut buffer = vec![0u8; size as usize];
-    let result = unsafe {
-        GetAdaptersAddresses(
-            0,
-            flags,
-            None,
-            Some(buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>()),
-            &mut size,
-        )
-    };
-    if result != 0 {
+    for _ in 0..3 {
+        let result = unsafe {
+            GetAdaptersAddresses(
+                0,
+                flags,
+                None,
+                Some(buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>()),
+                &mut size,
+            )
+        };
+        if result == 0 {
+            return adapter_info(buffer.as_ptr().cast(), wifi_guid);
+        }
+        if result == ERROR_BUFFER_OVERFLOW.0 && size > 0 {
+            buffer.resize(size as usize, 0);
+            continue;
+        }
         return None;
     }
+    None
+}
 
-    adapter_info(buffer.as_ptr().cast(), wifi_guid)
+fn extract_adapter(adapter: &IP_ADAPTER_ADDRESSES_LH) -> NativeNetworkInfo {
+    let mut ipv4 = None;
+    let mut ipv6 = None;
+    let mut subnet_mask = None;
+    let mut unicast = adapter.FirstUnicastAddress;
+    while !unicast.is_null() {
+        let address = unsafe { &*unicast };
+        unicast = address.Next;
+        if let Some(text) = format_sockaddr(address.Address.lpSockaddr.cast()) {
+            if text.contains(':') {
+                if ipv6.is_none() && text.parse::<Ipv6Addr>().ok().is_some_and(is_usable_ipv6) {
+                    ipv6 = Some(text);
+                }
+            } else if ipv4.is_none() && text.parse::<Ipv4Addr>().ok().is_some_and(is_usable_ipv4) {
+                ipv4 = Some(text);
+                subnet_mask = Some(prefix_to_mask(address.OnLinkPrefixLength));
+            }
+        }
+    }
+
+    let mut dns = Vec::new();
+    let mut dns_cursor = adapter.FirstDnsServerAddress;
+    while !dns_cursor.is_null() {
+        let server = unsafe { &*dns_cursor };
+        dns_cursor = server.Next;
+        if let Some(text) = format_sockaddr(server.Address.lpSockaddr.cast()) {
+            if !dns.contains(&text) {
+                dns.push(text);
+            }
+        }
+    }
+    let mut gateway = None;
+    let mut gateway_cursor = adapter.FirstGatewayAddress;
+    while !gateway_cursor.is_null() {
+        let server = unsafe { &*gateway_cursor };
+        gateway_cursor = server.Next;
+        if let Some(text) = format_sockaddr(server.Address.lpSockaddr.cast()) {
+            if !text.contains(':') {
+                gateway = Some(text);
+                break;
+            }
+        }
+    }
+
+    NativeNetworkInfo {
+        ipv4,
+        ipv6,
+        mac: (adapter.PhysicalAddressLength >= 6).then(|| {
+            format!(
+                "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                adapter.PhysicalAddress[0],
+                adapter.PhysicalAddress[1],
+                adapter.PhysicalAddress[2],
+                adapter.PhysicalAddress[3],
+                adapter.PhysicalAddress[4],
+                adapter.PhysicalAddress[5]
+            )
+        }),
+        gateway,
+        dns: (!dns.is_empty()).then_some(dns),
+        subnet_mask,
+    }
 }
 
 fn adapter_info(
-    mut cursor: *const IP_ADAPTER_ADDRESSES_LH,
-    wifi_guid: &windows::core::GUID,
+    head: *const IP_ADAPTER_ADDRESSES_LH,
+    wifi_guid: Option<&windows::core::GUID>,
 ) -> Option<NativeNetworkInfo> {
+    let route_ip = default_route_ipv4();
+    let mut wifi_fallback = None;
+    let mut route_match = None;
+    let mut campus_fallback = None;
+    let mut any_fallback = None;
+
+    let mut cursor = head;
     while !cursor.is_null() {
         let adapter = unsafe { &*cursor };
         cursor = adapter.Next;
@@ -282,71 +370,33 @@ fn adapter_info(
         }
         let name =
             unsafe { std::ffi::CStr::from_ptr(adapter.AdapterName.0.cast()) }.to_string_lossy();
-        if !matches_wifi_adapter(&name, wifi_guid) {
-            continue;
-        }
+        let info = extract_adapter(adapter);
 
-        let mut ipv4 = None;
-        let mut ipv6 = None;
-        let mut subnet_mask = None;
-        let mut unicast = adapter.FirstUnicastAddress;
-        while !unicast.is_null() {
-            let address = unsafe { &*unicast };
-            unicast = address.Next;
-            if let Some(text) = format_sockaddr(address.Address.lpSockaddr.cast()) {
-                if text.contains(':') && ipv6.is_none() {
-                    ipv6 = Some(text);
-                } else if !text.contains(':') && ipv4.is_none() {
-                    ipv4 = Some(text);
-                    subnet_mask = Some(prefix_to_mask(address.OnLinkPrefixLength));
+        if let Some(guid) = wifi_guid {
+            if matches_wifi_adapter(&name, guid) {
+                if info.ipv4.is_some() {
+                    return Some(info);
                 }
+                wifi_fallback = Some(info);
+                continue;
             }
         }
 
-        let mut dns = Vec::new();
-        let mut dns_cursor = adapter.FirstDnsServerAddress;
-        while !dns_cursor.is_null() {
-            let server = unsafe { &*dns_cursor };
-            dns_cursor = server.Next;
-            if let Some(text) = format_sockaddr(server.Address.lpSockaddr.cast()) {
-                if !dns.contains(&text) {
-                    dns.push(text);
-                }
+        if let Some(ref ip) = info.ipv4 {
+            if route_ip.as_deref() == Some(ip.as_str()) {
+                route_match = Some(info);
+            } else if campus_fallback.is_none() && ip.starts_with("10.") {
+                campus_fallback = Some(info);
+            } else if any_fallback.is_none() {
+                any_fallback = Some(info);
             }
         }
-        let mut gateway = None;
-        let mut gateway_cursor = adapter.FirstGatewayAddress;
-        while !gateway_cursor.is_null() {
-            let server = unsafe { &*gateway_cursor };
-            gateway_cursor = server.Next;
-            if let Some(text) = format_sockaddr(server.Address.lpSockaddr.cast()) {
-                if !text.contains(':') {
-                    gateway = Some(text);
-                    break;
-                }
-            }
-        }
-
-        return Some(NativeNetworkInfo {
-            ipv4,
-            ipv6,
-            mac: (adapter.PhysicalAddressLength >= 6).then(|| {
-                format!(
-                    "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                    adapter.PhysicalAddress[0],
-                    adapter.PhysicalAddress[1],
-                    adapter.PhysicalAddress[2],
-                    adapter.PhysicalAddress[3],
-                    adapter.PhysicalAddress[4],
-                    adapter.PhysicalAddress[5]
-                )
-            }),
-            gateway,
-            dns: (!dns.is_empty()).then_some(dns),
-            subnet_mask,
-        });
     }
-    None
+
+    route_match
+        .or(wifi_fallback)
+        .or(campus_fallback)
+        .or(any_fallback)
 }
 
 fn format_sockaddr(
@@ -383,6 +433,8 @@ fn format_sockaddr(
 fn prefix_to_mask(prefix: u8) -> String {
     let mask = if prefix == 0 {
         0
+    } else if prefix >= 32 {
+        u32::MAX
     } else {
         u32::MAX << (32 - prefix as u32)
     };

@@ -27,8 +27,8 @@ pub trait Secrets: Send + Sync {
 
 /// 生产实现：Windows Credential Manager、macOS Keychain 和 Linux Secret Service。
 ///
-/// 服务名固定为 `com.netmate.native`，键名包含对象类型、ID 和配置版本，
-/// 因而旧版本凭据可以在新配置提交后安全清理，不会误删新密码。
+/// 服务名固定为 `com.netmate.native`，键名采用稳定的 `类型:ID`；仅在密码实际变化
+/// 或条目删除时才写入/删除钥匙串，避免修改无关配置时反复触发系统授权弹窗。
 pub struct SystemSecrets;
 impl Secrets for SystemSecrets {
     fn get(&self, k: &str) -> Result<String> {
@@ -94,12 +94,11 @@ impl Store {
     ///
     /// 顺序至关重要：
     /// 1. 校验候选配置；
-    /// 2. 以 `类型:ID:revision` 为键写入新密码；
+    /// 2. 以稳定的 `类型:ID` 为键，仅对新增或密码发生变化的条目写入系统钥匙串；
     /// 3. 原子替换 JSON 文件；
-    /// 4. 删除旧版本中不再被引用的凭据。
+    /// 4. 删除旧配置中不再被引用的凭据（含历史带 `revision` 后缀的旧键）。
     ///
-    /// 第 3 步失败时会回滚第 2 步。若进程在第 3 步之后崩溃，最多留下一个
-    /// 没人引用的孤儿凭据，但绝不会出现配置指向缺失凭据的情况。
+    /// 第 3 步失败时会回滚第 2 步的变更。
     pub fn save(&self, config: &Config) -> Result<()> {
         config.validate()?;
         let old = self
@@ -107,8 +106,25 @@ impl Store {
             .exists()
             .then(|| std::fs::read(&self.path))
             .transpose()?;
+        let old_config = old
+            .as_deref()
+            .and_then(|b| serde_json::from_slice::<Config>(b).ok());
+        let old_refs: std::collections::HashSet<String> = old_config
+            .as_ref()
+            .map(|c| {
+                c.accounts
+                    .iter()
+                    .map(|a| &a.password)
+                    .chain(c.wifi_rules.iter().map(|w| &w.password))
+                    .filter_map(|p| p.strip_prefix("keyring:").map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let mut disk = config.clone();
-        let mut added = vec![];
+        let mut active_keys = std::collections::HashSet::new();
+        // 记录本次实际修改过的钥匙串条目：(key, 写入前旧值，None 表示新建)
+        let mut rollback: Vec<(String, Option<String>)> = vec![];
         let prepare = (|| -> Result<()> {
             for (kind, id, pw) in disk
                 .accounts
@@ -121,9 +137,17 @@ impl Store {
                 )
             {
                 if !pw.is_empty() {
-                    let key = format!("{kind}:{id}:{}", config.revision);
-                    self.secrets.set(&key, pw)?;
-                    added.push(key.clone());
+                    let key = format!("{kind}:{id}");
+                    active_keys.insert(key.clone());
+                    let existing = if old_refs.contains(&key) {
+                        self.secrets.get(&key).ok()
+                    } else {
+                        None
+                    };
+                    if existing.as_deref() != Some(pw.as_str()) {
+                        self.secrets.set(&key, pw)?;
+                        rollback.push((key.clone(), existing));
+                    }
                     *pw = format!("keyring:{key}");
                 }
             }
@@ -131,23 +155,21 @@ impl Store {
             Ok(())
         })();
         if let Err(error) = prepare {
-            for key in added {
-                let _ = self.secrets.delete(&key);
+            for (key, previous) in rollback {
+                match previous {
+                    Some(prev) => {
+                        let _ = self.secrets.set(&key, &prev);
+                    }
+                    None => {
+                        let _ = self.secrets.delete(&key);
+                    }
+                }
             }
             return Err(error);
         }
-        if let Some(old) = old.and_then(|b| serde_json::from_slice::<Config>(&b).ok()) {
-            for key in old
-                .accounts
-                .iter()
-                .map(|a| &a.password)
-                .chain(old.wifi_rules.iter().map(|w| &w.password))
-            {
-                if let Some(k) = key.strip_prefix("keyring:")
-                    && !added.iter().any(|a| a == k)
-                {
-                    let _ = self.secrets.delete(k);
-                }
+        for old_key in old_refs {
+            if !active_keys.contains(&old_key) {
+                let _ = self.secrets.delete(&old_key);
             }
         }
         Ok(())
@@ -173,6 +195,7 @@ pub fn data_dir() -> Result<PathBuf> {
         .map(|p| p.join("Library/Application Support/NetMateNative"));
     #[cfg(target_os = "linux")]
     let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
         .map(|p| p.join("netmate-native"));
@@ -257,5 +280,62 @@ mod tests {
         let mut edit = c.public();
         edit["accounts"][0]["name"] = "renamed".into();
         assert_eq!(c.edit(edit).unwrap().accounts[0].password, "sensitive");
+    }
+
+    #[test]
+    fn unchanged_secret_is_not_rewritten_across_revisions() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        struct CountingSecrets {
+            map: Mutex<HashMap<String, String>>,
+            writes: Arc<AtomicUsize>,
+        }
+        impl Secrets for CountingSecrets {
+            fn get(&self, k: &str) -> Result<String> {
+                self.map
+                    .lock()
+                    .unwrap()
+                    .get(k)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("missing"))
+            }
+            fn set(&self, k: &str, v: &str) -> Result<()> {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                self.map.lock().unwrap().insert(k.into(), v.into());
+                Ok(())
+            }
+            fn delete(&self, k: &str) -> Result<()> {
+                self.map.lock().unwrap().remove(k);
+                Ok(())
+            }
+        }
+        let writes = Arc::new(AtomicUsize::new(0));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(
+            dir.path(),
+            Box::new(CountingSecrets {
+                map: Mutex::default(),
+                writes: writes.clone(),
+            }),
+        )
+        .unwrap();
+        let mut c = Config::default();
+        c.accounts.push(crate::model::Account {
+            id: "a".into(),
+            username: "student".into(),
+            password: "pw".into(),
+            ..Default::default()
+        });
+        store.save(&c).unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+
+        // 修改无关设置并递增 revision，不应重复写入未变更密码的 Keychain 条目
+        c.revision += 1;
+        c.settings.auto_auth_paused = true;
+        store.save(&c).unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert_eq!(store.load().unwrap().accounts[0].password, "pw");
     }
 }

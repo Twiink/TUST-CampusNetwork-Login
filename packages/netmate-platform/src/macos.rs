@@ -7,7 +7,10 @@
 //!
 //! 新版 macOS 读取 SSID 需要定位服务授权。`scan_wifi` 的错误信息会明确提示
 //! 检查该权限，而不是返回难以排查的通用失败。
-use crate::{Error, NativeNetworkInfo, NativeWifiInfo, Result};
+use crate::{
+    default_route_ipv4, is_usable_ipv4, is_usable_ipv6, Error, NativeNetworkInfo, NativeWifiInfo,
+    Result,
+};
 use objc2_core_wlan::{CWChannelBand, CWSecurity, CWWiFiClient};
 use std::collections::HashMap;
 use std::fs;
@@ -150,13 +153,28 @@ pub fn current_wifi() -> Option<NativeWifiInfo> {
 }
 
 pub fn network_info() -> Option<NativeNetworkInfo> {
-    let name = unsafe {
+    let wifi_name = unsafe {
         CWWiFiClient::sharedWiFiClient()
-            .interface()?
-            .interfaceName()?
-            .to_string()
+            .interface()
+            .and_then(|iface| iface.interfaceName())
+            .map(|name| name.to_string())
     };
-    let (ipv4, ipv6, mac, subnet_mask) = read_interfaces(&name);
+    let (mut ipv4, mut ipv6, mut mac, mut subnet_mask) = match wifi_name.as_deref() {
+        Some(name) => read_interfaces(Some(name)),
+        None => (None, None, None, None),
+    };
+    // WiFi 未关联或无可用 IPv4 时（如 Mac mini/扩展坞有线网），按内核路由表选出活动接口。
+    if ipv4.is_none() {
+        let (r_v4, r_v6, r_mac, r_mask) = read_interfaces(None);
+        if r_v4.is_some() {
+            ipv4 = r_v4;
+            ipv6 = r_v6;
+            mac = r_mac;
+            subnet_mask = r_mask;
+        } else if let Some(routed) = default_route_ipv4() {
+            ipv4 = Some(routed);
+        }
+    }
     let gateway = read_default_gateway();
     let dns = read_dns();
     if ipv4.is_none()
@@ -189,7 +207,7 @@ impl Drop for IfaddrsList {
 }
 
 fn read_interfaces(
-    wifi_name: &str,
+    preferred_name: Option<&str>,
 ) -> (
     Option<String>,
     Option<String>,
@@ -201,24 +219,69 @@ fn read_interfaces(
         return (None, None, None, None);
     }
     let list = IfaddrsList { ptr };
-    interface_addresses(list.ptr, wifi_name)
+    interface_addresses(list.ptr, preferred_name)
 }
 
 fn interface_addresses(
-    mut cursor: *const libc::ifaddrs,
-    wifi_name: &str,
+    head: *const libc::ifaddrs,
+    preferred_name: Option<&str>,
 ) -> (
     Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
 ) {
+    let target_name: Option<String> = if let Some(name) = preferred_name {
+        Some(name.to_string())
+    } else {
+        let route_ip = default_route_ipv4();
+        let mut matched = None;
+        let mut campus_fallback = None;
+        let mut cursor = head;
+        while !cursor.is_null() {
+            let entry = unsafe { &*cursor };
+            cursor = entry.ifa_next;
+            if entry.ifa_name.is_null()
+                || entry.ifa_addr.is_null()
+                || (entry.ifa_flags & (libc::IFF_UP as u32)) == 0
+            {
+                continue;
+            }
+            let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name).to_string_lossy() };
+            if name == "lo0" || name.starts_with("utun") || name.starts_with("bridge") {
+                continue;
+            }
+            let family = unsafe { *entry.ifa_addr }.sa_family;
+            let length = unsafe { *entry.ifa_addr }.sa_len as usize;
+            if family == AF_INET_MACOS && length >= std::mem::size_of::<libc::sockaddr_in>() {
+                let addr = unsafe { &*(entry.ifa_addr.cast::<libc::sockaddr_in>()) };
+                let ip = Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes());
+                if !is_usable_ipv4(ip) {
+                    continue;
+                }
+                let text = ip.to_string();
+                if route_ip.as_deref() == Some(text.as_str()) {
+                    matched = Some(name.into_owned());
+                    break;
+                }
+                if campus_fallback.is_none() && ip.octets()[0] == 10 {
+                    campus_fallback = Some(name.into_owned());
+                }
+            }
+        }
+        matched.or(campus_fallback)
+    };
+    let Some(target_name) = target_name else {
+        return (None, None, None, None);
+    };
+
     let mut ipv4 = None;
     let mut ipv6 = None;
     let mut mac = None;
     let mut mac_by_interface: HashMap<String, String> = HashMap::new();
     let mut mask = None;
     let mut selected_name = None;
+    let mut cursor = head;
     while !cursor.is_null() {
         let entry = unsafe { &*cursor };
         cursor = entry.ifa_next;
@@ -227,7 +290,7 @@ fn interface_addresses(
         } else {
             unsafe { std::ffi::CStr::from_ptr(entry.ifa_name).to_string_lossy() }
         };
-        if name != wifi_name || entry.ifa_addr.is_null() {
+        if name != target_name || entry.ifa_addr.is_null() {
             continue;
         }
 
@@ -238,8 +301,9 @@ fn interface_addresses(
             && length >= std::mem::size_of::<libc::sockaddr_in>()
         {
             let addr = unsafe { &*(entry.ifa_addr.cast::<libc::sockaddr_in>()) };
-            if addr.sin_addr.s_addr.to_ne_bytes()[0] != 127 {
-                ipv4 = Some(Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()).to_string());
+            let ip = Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes());
+            if is_usable_ipv4(ip) {
+                ipv4 = Some(ip.to_string());
                 selected_name = Some(name.clone());
                 if !entry.ifa_netmask.is_null()
                     && unsafe { *entry.ifa_netmask }.sa_len as usize
@@ -272,9 +336,9 @@ fn interface_addresses(
             && length >= std::mem::size_of::<libc::sockaddr_in6>()
         {
             let addr = unsafe { &*(entry.ifa_addr.cast::<libc::sockaddr_in6>()) };
-            let text = Ipv6Addr::from(addr.sin6_addr.s6_addr).to_string();
-            if !text.starts_with("fe80") && text != "::1" {
-                ipv6 = Some(text);
+            let ip = Ipv6Addr::from(addr.sin6_addr.s6_addr);
+            if is_usable_ipv6(ip) {
+                ipv6 = Some(ip.to_string());
             }
         }
     }

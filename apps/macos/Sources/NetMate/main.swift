@@ -246,10 +246,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     }
     func applyState(_ value: JSON) {
         if value["phase"] as? String == "exiting" { NSApp.terminate(nil); return }
+        if let prevSeq = int(snapshot["sequence"]), let nextSeq = int(value["sequence"]), prevSeq > 0, nextSeq > 0, nextSeq < prevSeq {
+            return
+        }
         let refresh = page == "日志" && cursor == nil && (value["logRevision"] as? NSNumber != snapshot["logRevision"] as? NSNumber)
+        let reloadConfig = !saving && !config.isEmpty && value["revision"] as? NSNumber != nil && (value["revision"] as? NSNumber != config["revision"] as? NSNumber)
         snapshot = value
         if feedback.stringValue == "后台连接中断，正在重连" { feedback.stringValue = "" }
         refreshHome()
+        if reloadConfig {
+            request("config") { [weak self] fresh in
+                guard let self, !self.saving else { return }
+                self.configReceived(fresh, saved: false)
+            }
+        }
         if refresh { loadLogs() }
     }
     func switchTheme() {
@@ -1849,6 +1859,7 @@ extension App {
                 self.request("clear_logs") { [weak self] generation in
                     guard let self else { return }
                     self.logGeneration = int(generation) ?? (self.logGeneration + 1)
+                    self.cursor = nil; self.nextCursor = nil
                     self.entries = []; self.table?.reloadData()
                     self.reloadLogs()
                 }

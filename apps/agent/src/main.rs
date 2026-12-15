@@ -50,7 +50,7 @@ type Job = tokio::task::JoinHandle<(Recovery<platform::Platform>, Result<()>)>;
 fn main() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .max_blocking_threads(2)
+        .max_blocking_threads(16)
         .build()
         .expect("runtime");
     if let Err(error) = runtime.block_on(run()) {
@@ -154,16 +154,16 @@ async fn run() -> Result<()> {
             }
         })
     };
-    // IPC 服务：每个连接一个任务，最多同时保留 8 个许可。
-    // `subscribe` 长连接持续推送快照；普通命令转发给主循环串行处理，
-    // 避免多个窗口同时改配置时出现竞态。
+    // IPC 服务：将长连接 `subscribe` 与普通 RPC 命令分离限流，避免多窗口订阅
+    // 占满并发许可后阻塞普通命令。普通命令转发给主循环串行处理，避免配置竞态。
     let server = {
         let calls = calls.clone();
         let receiver = receiver.clone();
         tokio::spawn(async move {
-            let permits = Arc::new(Semaphore::new(8));
+            let cmd_permits = Arc::new(Semaphore::new(16));
+            let sub_permits = Arc::new(Semaphore::new(8));
             loop {
-                let permit = permits.clone().acquire_owned().await.unwrap();
+                let permit = cmd_permits.clone().acquire_owned().await.unwrap();
                 let mut stream = match listener.accept().await {
                     Ok(s) => s,
                     Err(_) => {
@@ -173,8 +173,8 @@ async fn run() -> Result<()> {
                 };
                 let calls = calls.clone();
                 let mut state = receiver.clone();
+                let sub_permits = sub_permits.clone();
                 tokio::spawn(async move {
-                    let _permit = permit;
                     let action = async {
                         let request: Request = tokio::time::timeout(
                             Duration::from_secs(10),
@@ -193,6 +193,18 @@ async fn run() -> Result<()> {
                             return Ok::<(), anyhow::Error>(());
                         }
                         if matches!(request.command, Command::Subscribe) {
+                            drop(permit);
+                            let Ok(_sub_permit) = sub_permits.try_acquire_owned() else {
+                                ipc::write_frame(
+                                    &mut stream,
+                                    &Response::from_result(
+                                        request.id,
+                                        Err(anyhow::anyhow!("订阅连接数已达上限")),
+                                    ),
+                                )
+                                .await?;
+                                return Ok(());
+                            };
                             let initial = serde_json::to_value(state.borrow_and_update().clone())?;
                             ipc::write_frame(
                                 &mut stream,
@@ -204,6 +216,7 @@ async fn run() -> Result<()> {
                                 tokio::select! {_=stream.read_u8()=>break,changed=state.changed()=>{if changed.is_err(){break}let snapshot=serde_json::to_value(state.borrow_and_update().clone())?;tokio::time::timeout(Duration::from_secs(5),ipc::write_frame(&mut stream,&Response::from_result(request.id,Ok(snapshot)))).await??;}}
                             }
                         } else {
+                            let _cmd_permit = permit;
                             let (tx, rx) = oneshot::channel();
                             calls
                                 .send(Call {
@@ -230,7 +243,9 @@ async fn run() -> Result<()> {
     if !args.iter().any(|a| a == "--background") {
         ui = Some(integration::open_ui()?);
     }
-    platform.autostart(config.settings.auto_launch)?;
+    if let Err(error) = platform.autostart(config.settings.auto_launch) {
+        logs.write("warn", &format!("开机自启配置同步失败：{error}"));
+    }
     let mut session = None;
     let portals = Arc::new(netmate_core::auth::PortalPool::default());
     let mut offline_streak = 0;
@@ -299,6 +314,10 @@ async fn run() -> Result<()> {
         }
         if job.is_none(){next_check=tokio::time::Instant::now()+Duration::from_millis(200)}else{network_dirty=true;}},
              _=tokio::time::sleep_until(next_check)=>{
+              if suspended {
+               next_check=tokio::time::Instant::now()+Duration::from_secs(86400);
+               continue;
+              }
               let snapshot=state.borrow().clone();let retry=snapshot.next_retry_at.is_some_and(|t|now()>=t);
               if job.is_none(){let trigger=if !started{Trigger::Startup}else if retry{Trigger::Retry}else{Trigger::Check};job=Some(start_job(platform.clone(),config.clone(),snapshot,(session.clone(),offline_streak,portals.clone()),trigger,state.clone(),logs.clone()));started=true;}
               let heartbeat=if config.settings.enable_heartbeat{config.settings.heartbeat_interval_seconds}else{86400};
@@ -326,6 +345,38 @@ async fn run() -> Result<()> {
                else {let _=call.reply.send(Err(anyhow::anyhow!("日志操作进行中，请稍后重试")));}
                continue;
               }
+              if matches!(call.command,Command::Logout) {
+               if let Some(task)=job.take(){task.abort();}
+               let mut next=config.clone();
+               next.settings.auto_auth_paused=true;
+               next.revision+=1;
+               let copy=next.clone();
+               let store_ref=store.clone();
+               match tokio::task::spawn_blocking(move||store_ref.save(&copy)).await {
+                Ok(Ok(())) => {
+                 config=next;
+                 let active_session=session.take();
+                 state.send_modify(|s|{s.revision=config.revision;s.paused=true;s.next_retry_at=None;s.phase="paused".into();s.sequence+=1;});
+                 let platform=platform.clone();
+                 let portals=portals.clone();
+                 let state=state.clone();
+                 let fallback_server=config.current_account_id.as_ref().and_then(|id|config.accounts.iter().find(|a|&a.id==id)).map(|a|a.server_url.clone());
+                 operations.spawn(async move {
+                  let result: Result<Value> = async {
+                   let network=platform.snapshot().await?;
+                   let server=active_session.as_ref().filter(|s|s.0==network.key()).map(|s|s.1.clone()).or(fallback_server).ok_or_else(||anyhow::anyhow!("无法确定当前认证服务器"))?;
+                   portals.for_network(&network)?.logout(&server).await?;
+                   state.send_modify(|s|{s.authenticated=false;s.internet_reachable=false;s.message="已注销，自动认证已暂停".into();s.sequence+=1;});
+                   Ok(json!(true))
+                  }.await;
+                  let _=call.reply.send(result);
+                 });
+                }
+                Ok(Err(error)) => { let _=call.reply.send(Err(error)); }
+                Err(error) => { let _=call.reply.send(Err(error.into())); }
+               }
+               continue;
+              }
               let quitting=matches!(call.command,Command::Quit)||(!cfg!(target_os="linux")&&matches!(call.command,Command::UpdateInstall));
               let result:Result<Value>=async{match call.command {
                Command::UiReady{pid}=>{if std::env::var_os("NETMATE_PERF_READY").is_some(){netmate_core::store::atomic_write(&directory.join("ui-ready"),pid.to_string().as_bytes())?;}Ok(json!(true))},
@@ -334,21 +385,17 @@ async fn run() -> Result<()> {
                Command::SaveConfig(value)=>{
                 let next=config.edit(value)?;let copy=next.clone();let store=store.clone();tokio::task::spawn_blocking(move||store.save(&copy)).await??;
                 platform.autostart(next.settings.auto_launch)?;if next.settings.auto_update!=config.settings.auto_update{update_at=tokio::time::Instant::now()+Duration::from_secs(if next.settings.auto_update{30}else{86400});}config=next;
-                if let Some(task)=job.take(){task.abort();}next_check=tokio::time::Instant::now();state.send_modify(|s|{s.revision=config.revision;s.paused=config.settings.auto_auth_paused;s.next_retry_at=None;});Ok(config.public())
+                if let Some(task)=job.take(){task.abort();}
+                if !suspended{next_check=tokio::time::Instant::now();}state.send_modify(|s|{s.revision=config.revision;s.paused=config.settings.auto_auth_paused;s.next_retry_at=None;s.sequence+=1;});Ok(config.public())
                },
                Command::Scan=>Ok(serde_json::to_value(platform.scan().await?)?),
                Command::Login|Command::Retry|Command::Connect{..}=>{
                 if let Some(task)=job.take(){task.abort();}
-                let trigger=match call.command {Command::Login=>{config.settings.auto_auth_paused=false;config.revision+=1;let copy=config.clone();let store=store.clone();tokio::task::spawn_blocking(move||store.save(&copy)).await??;Trigger::Login},Command::Connect{id}=>Trigger::Connect(id),_=>Trigger::Retry};
+                let trigger=match call.command {Command::Login=>{let mut next=config.clone();next.settings.auto_auth_paused=false;next.revision+=1;let copy=next.clone();let store=store.clone();tokio::task::spawn_blocking(move||store.save(&copy)).await??;config=next;state.send_modify(|s|{s.revision=config.revision;s.paused=false;s.sequence+=1;});Trigger::Login},Command::Connect{id}=>Trigger::Connect(id),_=>Trigger::Retry};
                 job=Some(start_job(platform.clone(),config.clone(),state.borrow().clone(),(session.clone(),offline_streak,portals.clone()),trigger,state.clone(),logs.clone()));Ok(json!(true))
                },
                Command::StopRecovery=>{if let Some(task)=job.take(){task.abort();}state.send_modify(|s|{s.phase="cancelled".into();s.message="自动恢复已停止".into();s.next_retry_at=None;s.sequence+=1;});Ok(json!(true))},
-               Command::Logout=>{
-                if let Some(task)=job.take(){task.abort();}config.settings.auto_auth_paused=true;config.revision+=1;let copy=config.clone();let store=store.clone();tokio::task::spawn_blocking(move||store.save(&copy)).await??;
-                state.send_modify(|s|{s.paused=true;s.next_retry_at=None;s.phase="paused".into();s.sequence+=1;});
-                let network=platform.snapshot().await?;let server=session.as_ref().filter(|s|s.0==network.key()).map(|s|s.1.clone()).or_else(||config.current_account_id.as_ref().and_then(|id|config.accounts.iter().find(|a|&a.id==id)).map(|a|a.server_url.clone())).ok_or_else(||anyhow::anyhow!("无法确定当前认证服务器"))?;
-                portals.for_network(&network)?.logout(&server).await?;session=None;state.send_modify(|s|{s.authenticated=false;s.internet_reachable=false;s.message="已注销，自动认证已暂停".into();s.sequence+=1;});Ok(json!(true))
-               },
+               Command::Logout=>unreachable!(),
                Command::Logs(_)|Command::ClearLogs|Command::ExportLogs{..}=>unreachable!(),
                Command::UpdateCheck=>unreachable!(),
                Command::UpdateStatus=>{if download.as_ref().is_some_and(|task|task.is_finished())&& let Some(task)=download.take(){match task.await{Ok(Ok(()))=>{},Ok(Err(error))=>update_error=Some(error.to_string()),Err(_)=>update_error=Some("下载已取消".into())}}Ok(json!({"state":if update_error.is_some(){"failed"}else if download.is_some(){"downloading"}else if update_file.exists(){"downloaded"}else{"idle"},"received":progress.load(std::sync::atomic::Ordering::Relaxed),"total":available.lock().unwrap().as_ref().map(|r|r.length),"error":update_error}))},
@@ -358,7 +405,7 @@ async fn run() -> Result<()> {
                Command::OpenUi=>{if ui.as_mut().is_none_or(|child|child.try_wait().ok().flatten().is_some()){ui=Some(integration::open_ui()?);}else{let mut activation=integration::open_ui()?;operations.spawn(async move{let _=activation.wait().await;});}Ok(json!(true))},
                Command::SystemSuspend(value)=>{suspended=value;if let Some(task)=job.take(){task.abort();}next_check=tokio::time::Instant::now()+Duration::from_secs(if value{86400}else{0});state.send_modify(|s|{s.phase=if value{"suspended"}else{"checking"}.into();s.sequence+=1;});Ok(json!(true))},
                Command::NetworkChanged=>{let _=events.try_send(());Ok(json!(true))},
-               Command::MonitorDegraded=>{state.send_modify(|s|{s.monitor_degraded=true;s.sequence+=1;});next_check=tokio::time::Instant::now();Ok(json!(true))},
+               Command::MonitorDegraded=>{state.send_modify(|s|{s.monitor_degraded=true;s.sequence+=1;});if !suspended{next_check=tokio::time::Instant::now();}Ok(json!(true))},
                Command::Quit=>Ok(json!(true)),
               }}.await;let success=result.is_ok();let _=call.reply.send(result);if quitting&&success{state.send_modify(|s|{s.phase="exiting".into();s.sequence+=1;});tokio::time::sleep(Duration::from_millis(100)).await;break;}
              }
@@ -376,6 +423,8 @@ async fn run() -> Result<()> {
     operations.abort_all();
     server.abort();
     event_task.abort();
+    #[cfg(windows)]
+    win_tray::shutdown();
     tray_task.abort();
     Ok(())
 }

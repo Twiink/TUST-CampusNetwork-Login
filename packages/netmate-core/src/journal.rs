@@ -58,7 +58,7 @@ impl Journal {
     /// 控制空闲内存与磁盘占用，保证后台常驻时的工作集可预测。
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
-        db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512; PRAGMA mmap_size=0; PRAGMA busy_timeout=3000; PRAGMA wal_autocheckpoint=128; PRAGMA journal_size_limit=1048576; PRAGMA max_page_count=8192;
+        db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512; PRAGMA mmap_size=0; PRAGMA busy_timeout=3000; PRAGMA wal_autocheckpoint=128; PRAGMA journal_size_limit=1048576; PRAGMA max_page_count=16384;
   CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL, level TEXT NOT NULL, source TEXT NOT NULL, message TEXT NOT NULL, data TEXT NOT NULL, bytes INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS logs_time ON logs(timestamp DESC,id DESC);
   CREATE INDEX IF NOT EXISTS logs_level ON logs(level,timestamp DESC,id DESC);
@@ -96,8 +96,8 @@ impl Journal {
     /// 其中一条超大记录不能让前面的记录“写了一半”。所有字段先脱敏再计算
     /// 字节成本，保证磁盘预算统计的是读者实际能看到的内容。
     pub fn append_batch(&mut self, entries: &[LogWrite]) -> Result<()> {
-        let tx = self.db.transaction()?;
-        let mut added = 0;
+        let mut prepared = Vec::with_capacity(entries.len());
+        let mut added = 0u64;
         for entry in entries {
             let level = entry.level.as_str();
             let level = if ["debug", "info", "success", "warn", "error"].contains(&level) {
@@ -112,19 +112,52 @@ impl Journal {
             if size > 64 * 1024 {
                 bail!("单条日志超过 64 KiB")
             }
-            tx.execute(
-            "INSERT INTO logs(timestamp,level,source,message,data,bytes) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![now() as i64, level, source, message, data, size as i64],
-        )?;
             added += size;
+            prepared.push((now() as i64, level, source, message, data, size as i64));
         }
-        tx.commit()?;
+
+        let write_once = |db: &mut Connection| -> rusqlite::Result<()> {
+            let tx = db.transaction()?;
+            for (ts, level, source, message, data, size) in &prepared {
+                tx.execute(
+                    "INSERT INTO logs(timestamp,level,source,message,data,bytes) VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![ts, level, source, message, data, size],
+                )?;
+            }
+            tx.commit()
+        };
+
+        if let Err(err) = write_once(&mut self.db) {
+            // 若命中 SQLITE_FULL（例如索引与碎片先触达 max_page_count），紧急淘汰最旧记录并重试一次，
+            // 避免日志库从此永久不可写。
+            if matches!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::DiskFull)) {
+                let _ = self.emergency_reclaim();
+                write_once(&mut self.db)?;
+            } else {
+                return Err(err.into());
+            }
+        }
         self.bytes += added;
         self.pending += entries.len() as u32;
         if self.bytes > self.budget || self.pending >= 256 {
             self.prune()?;
             self.pending = 0;
         }
+        Ok(())
+    }
+
+    fn emergency_reclaim(&mut self) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM logs WHERE id IN (SELECT id FROM logs ORDER BY timestamp,id LIMIT 256)",
+            [],
+        )?;
+        self.bytes = self
+            .db
+            .query_row("SELECT COALESCE(SUM(bytes),0) FROM logs", [], |r| {
+                r.get::<_, i64>(0).map(|n| n.max(0) as u64)
+            })?;
+        self.db
+            .execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA incremental_vacuum(256);")?;
         Ok(())
     }
 
@@ -140,14 +173,26 @@ impl Journal {
         self.bytes = self
             .db
             .query_row("SELECT COALESCE(SUM(bytes),0) FROM logs", [], |r| {
-                r.get::<_, i64>(0).map(|n| n as u64)
+                r.get::<_, i64>(0).map(|n| n.max(0) as u64)
             })?;
         while self.bytes > self.budget {
-            let removed:u64=self.db.query_row("SELECT COALESCE(SUM(bytes),0) FROM (SELECT bytes FROM logs ORDER BY timestamp,id LIMIT 64)",[],|r|r.get::<_,i64>(0).map(|n|n as u64))?;
-            self.db.execute(
+            let removed: u64 = self.db.query_row(
+                "SELECT COALESCE(SUM(bytes),0) FROM (SELECT bytes FROM logs ORDER BY timestamp,id LIMIT 64)",
+                [],
+                |r| r.get::<_, i64>(0).map(|n| n.max(0) as u64),
+            )?;
+            let deleted = self.db.execute(
                 "DELETE FROM logs WHERE id IN (SELECT id FROM logs ORDER BY timestamp,id LIMIT 64)",
                 [],
             )?;
+            if deleted == 0 || removed == 0 {
+                self.bytes =
+                    self.db
+                        .query_row("SELECT COALESCE(SUM(bytes),0) FROM logs", [], |r| {
+                            r.get::<_, i64>(0).map(|n| n.max(0) as u64)
+                        })?;
+                break;
+            }
             self.bytes = self.bytes.saturating_sub(removed);
         }
         self.db
@@ -182,22 +227,26 @@ impl Journal {
             q.limit.clamp(1, 200)
         };
         let sql = "SELECT id,timestamp,level,source,message,data FROM logs WHERE timestamp>=?1 AND timestamp<=?2 AND (?3='' OR level=?3) AND (?4='' OR instr(lower(source),lower(?4))>0) AND (?5='' OR instr(lower(message||' '||source||' '||data),lower(?5))>0) AND (timestamp<?6 OR (timestamp=?6 AND id<?7)) ORDER BY timestamp DESC,id DESC LIMIT ?8";
+        let end_time = q.end_time.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64;
+        let start_time = q
+            .start_time
+            .unwrap_or(0)
+            .max(now().saturating_sub(RETENTION))
+            .min(i64::MAX as u64) as i64;
         let total = if include_total {
-            self.db.query_row("SELECT COUNT(*) FROM logs WHERE timestamp>=?1 AND timestamp<=?2 AND (?3='' OR level=?3) AND (?4='' OR instr(lower(source),lower(?4))>0) AND (?5='' OR instr(lower(message||' '||source||' '||data),lower(?5))>0)", params![q.start_time.unwrap_or(0).max(now().saturating_sub(RETENTION)) as i64, q.end_time.unwrap_or(i64::MAX as u64) as i64, if q.level == "all" { "" } else { &q.level }, q.source, q.keyword], |row| row.get::<_,i64>(0))?
+            self.db.query_row("SELECT COUNT(*) FROM logs WHERE timestamp>=?1 AND timestamp<=?2 AND (?3='' OR level=?3) AND (?4='' OR instr(lower(source),lower(?4))>0) AND (?5='' OR instr(lower(message||' '||source||' '||data),lower(?5))>0)", params![start_time, end_time, if q.level == "all" { "" } else { &q.level }, q.source, q.keyword], |row| row.get::<_,i64>(0))?
         } else {
             0
         };
         let mut st = self.db.prepare_cached(sql)?;
         let mut rows = st.query(params![
-            q.start_time
-                .unwrap_or(0)
-                .max(now().saturating_sub(RETENTION)) as i64,
-            q.end_time.unwrap_or(i64::MAX as u64) as i64,
+            start_time,
+            end_time,
             if q.level == "all" { "" } else { &q.level },
             q.source,
             q.keyword,
-            time as i64,
-            id as i64,
+            time.min(i64::MAX as u64) as i64,
+            id.min(i64::MAX as u64) as i64,
             limit + 1
         ])?;
         let mut entries = Vec::new();
@@ -215,8 +264,8 @@ impl Journal {
         let next = entries.last().map(|e| {
             serde_json::to_string(&(
                 self.generation,
-                e["timestamp"].as_u64().unwrap(),
-                e["id"].as_u64().unwrap(),
+                e["timestamp"].as_i64().unwrap_or(0).max(0) as u64,
+                e["id"].as_i64().unwrap_or(0).max(0) as u64,
             ))
             .unwrap()
         });
@@ -235,11 +284,16 @@ impl Journal {
         page.limit = 200;
         let mut count = 0;
         if format == "json" {
-            writer.write_all(b"{\"app\":\"NetMate\",\"version\":\"2.0.0\",\"entries\":[")?
+            write!(
+                writer,
+                "{{\"app\":\"NetMate\",\"version\":\"{}\",\"entries\":[",
+                env!("CARGO_PKG_VERSION")
+            )?;
         } else {
             writeln!(
                 writer,
-                "NetMate 2.0.0 / {} / {}",
+                "NetMate {} / {} / {}",
+                env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
                 std::env::consts::ARCH
             )?;
@@ -299,11 +353,11 @@ impl Journal {
 /// 对日志排查没有价值，直接整体替换。键值规则覆盖 JSON、查询字符串和
 /// shell 风格的 `key=value` 输出，避免密码换个格式就漏掉。
 pub fn redact(text: &str) -> String {
-    if text.contains("/eportal/portal/") {
+    if text.to_ascii_lowercase().contains("/eportal/portal/") {
         return "[门户请求地址已脱敏]".into();
     }
     static SECRETS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?i)((?:password|user_password|passwd|psk|token|authorization|cookie|keyMaterial)\s*["']?\s*[=:]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s&\n]+)"#).unwrap()
+        regex::Regex::new(r#"(?i)((?:password|user_password|passwd|pwd|secret|psk|token|authorization|cookie|keyMaterial|api_key)\s*["']?\s*[=:]\s*)(?:"(?:\\.|[^"\n])*"|'(?:\\.|[^'\n])*'|[^\s&\n]+)"#).unwrap()
     });
     SECRETS.replace_all(text, "${1}[REDACTED]").into_owned()
 }
@@ -312,18 +366,21 @@ fn redact_value(v: Value) -> Value {
         Value::Object(m) => Value::Object(
             m.into_iter()
                 .map(|(k, v)| {
+                    let lower = k.to_ascii_lowercase();
                     let secret = [
                         "password",
-                        "userpassword",
-                        "user_password",
                         "passwd",
+                        "secret",
                         "psk",
                         "token",
                         "authorization",
                         "cookie",
                         "keymaterial",
+                        "apikey",
+                        "api_key",
                     ]
-                    .contains(&k.to_lowercase().as_str());
+                    .iter()
+                    .any(|needle| lower.contains(needle));
                     (
                         k,
                         if secret {

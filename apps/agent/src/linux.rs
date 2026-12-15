@@ -14,7 +14,7 @@ use zbus::{
 };
 #[derive(Clone)]
 pub struct Platform {
-    bus: Connection,
+    bus: Option<Connection>,
     sleeping: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 const NM: &str = "org.freedesktop.NetworkManager";
@@ -22,7 +22,7 @@ const ROOT: &str = "/org/freedesktop/NetworkManager";
 impl Platform {
     pub async fn new() -> Result<Self> {
         Ok(Self {
-            bus: Connection::system().await?,
+            bus: Connection::system().await.ok(),
             sleeping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
@@ -30,7 +30,11 @@ impl Platform {
         self.sleeping.load(std::sync::atomic::Ordering::Relaxed)
     }
     async fn proxy<'a>(&'a self, path: &'a str, interface: &'a str) -> Result<Proxy<'a>> {
-        Ok(Proxy::new(&self.bus, NM, path, interface).await?)
+        let bus = self
+            .bus
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("系统 D-Bus 不可用"))?;
+        Ok(Proxy::new(bus, NM, path, interface).await?)
     }
     async fn devices(&self) -> Result<Vec<OwnedObjectPath>> {
         Ok(self.proxy(ROOT, NM).await?.call("GetDevices", &()).await?)
@@ -47,17 +51,21 @@ impl Platform {
         anyhow::bail!("未发现无线网卡")
     }
     pub async fn watch(&self, events: tokio::sync::mpsc::Sender<()>) -> Result<()> {
+        let bus = self
+            .bus
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("系统 D-Bus 不可用，降级为周期检测"))?;
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .sender(NM)?
             .build();
-        let mut signals = zbus::MessageStream::for_match_rule(rule, &self.bus, Some(32)).await?;
+        let mut signals = zbus::MessageStream::for_match_rule(rule, bus, Some(32)).await?;
         let power_rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .interface("org.freedesktop.login1.Manager")?
             .member("PrepareForSleep")?
             .build();
-        let mut power = zbus::MessageStream::for_match_rule(power_rule, &self.bus, Some(4)).await?;
+        let mut power = zbus::MessageStream::for_match_rule(power_rule, bus, Some(4)).await?;
         loop {
             tokio::select! {
                 message=signals.next()=>{match message{Some(message)=>{let message=message?;if changes_connectivity(&message){let _=events.try_send(());}},None=>break}},
@@ -96,6 +104,7 @@ impl Platform {
     pub fn autostart(&self, enabled: bool) -> Result<()> {
         let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("用户目录不可用"))?;
         let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(home).join(".config"));
         let file = base.join("autostart/netmate-native.desktop");
@@ -119,10 +128,15 @@ impl Platform {
 }
 impl Wifi for Platform {
     async fn snapshot(&self) -> Result<Network> {
-        let root = self.proxy(ROOT, NM).await?;
-        let enabled = root.get_property::<bool>("WirelessEnabled").await?;
         let mut snapshot = tokio::task::spawn_blocking(super::native_snapshot).await?;
-        snapshot.enabled = enabled;
+        if let Ok(root) = self.proxy(ROOT, NM).await
+            && let Ok(enabled) = root.get_property::<bool>("WirelessEnabled").await
+        {
+            snapshot.enabled = enabled;
+        } else {
+            // 无 NetworkManager 环境（如 systemd-networkd/iwd/纯有线）平滑降级，不阻断认证。
+            snapshot.enabled = snapshot.ssid.is_some();
+        }
         Ok(snapshot)
     }
     async fn scan(&self) -> Result<Vec<Network>> {
@@ -144,16 +158,21 @@ impl Wifi for Platform {
         let aps: Vec<OwnedObjectPath> = wireless.call("GetAllAccessPoints", &()).await?;
         let mut networks = Vec::new();
         for path in aps.into_iter().take(256) {
-            let p = self
+            let Ok(p) = self
                 .proxy(&path, "org.freedesktop.NetworkManager.AccessPoint")
-                .await?;
-            let ssid = p.get_property::<Vec<u8>>("Ssid").await?;
+                .await
+            else {
+                continue;
+            };
+            let Ok(ssid) = p.get_property::<Vec<u8>>("Ssid").await else {
+                continue;
+            };
             if ssid.is_empty() {
                 continue;
             }
-            let rsn = p.get_property::<u32>("RsnFlags").await?;
-            let wpa = p.get_property::<u32>("WpaFlags").await?;
-            let flags = p.get_property::<u32>("Flags").await?;
+            let rsn = p.get_property::<u32>("RsnFlags").await.unwrap_or(0);
+            let wpa = p.get_property::<u32>("WpaFlags").await.unwrap_or(0);
+            let flags = p.get_property::<u32>("Flags").await.unwrap_or(0);
             let sec = if (rsn | wpa) & 0x200 != 0 {
                 "Enterprise"
             } else if rsn & 0x400 != 0 {
@@ -171,15 +190,17 @@ impl Wifi for Platform {
             } else {
                 "Open"
             };
-            let frequency = p.get_property::<u32>("Frequency").await? as i32;
+            let frequency = p.get_property::<u32>("Frequency").await.unwrap_or(0) as i32;
+            let bssid = p.get_property::<String>("HwAddress").await.ok();
+            let strength = p.get_property::<u8>("Strength").await.unwrap_or(0);
             networks.push(Network {
                 enabled: true,
                 ssid: Some(String::from_utf8_lossy(&ssid).into_owned()),
-                bssid: Some(p.get_property("HwAddress").await?),
+                bssid,
                 security: Some(sec.into()),
-                rssi: Some((p.get_property::<u8>("Strength").await? as i32 * 60 / 100) - 100),
-                frequency: Some(frequency),
-                channel: Some(super::channel(frequency)),
+                rssi: Some((strength as i32 * 60 / 100) - 100),
+                frequency: (frequency > 0).then_some(frequency),
+                channel: (frequency > 0).then(|| super::channel(frequency)),
                 ..Network::default()
             });
         }

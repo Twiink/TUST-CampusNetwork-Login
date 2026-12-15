@@ -3481,15 +3481,34 @@ fn apply_state(state: &Rc<RefCell<Ui>>, v: Value) {
         state.borrow().window.close();
         return;
     }
-    let query = {
+    let (stale, query, reload_config) = {
         let mut s = state.borrow_mut();
-        let refresh = s.page == "日志"
-            && s.query.cursor.is_none()
-            && v["logRevision"] != s.network["logRevision"];
-        s.network = v;
-        refresh.then(|| s.query.clone())
+        let prev_seq = s.network["sequence"].as_u64().unwrap_or(0);
+        let next_seq = v["sequence"].as_u64().unwrap_or(0);
+        if prev_seq > 0 && next_seq > 0 && next_seq < prev_seq {
+            (true, None, false)
+        } else {
+            let refresh = s.page == "日志"
+                && s.query.cursor.is_none()
+                && v["logRevision"] != s.network["logRevision"];
+            let reload_config = !s.saving
+                && !s.config.is_null()
+                && v["revision"].is_u64()
+                && v["revision"] != s.config["revision"];
+            if s.feedback.text().contains("后台连接") {
+                s.feedback.set_text("");
+            }
+            s.network = v;
+            (false, refresh.then(|| s.query.clone()), reload_config)
+        }
     };
+    if stale {
+        return;
+    }
     refresh_home(state);
+    if reload_config {
+        send(state, Command::Config);
+    }
     if let Some(query) = query {
         send(state, Command::Logs(query));
     }
@@ -3604,14 +3623,12 @@ fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
                 "日志已导出：{}",
                 value["path"].as_str().unwrap_or("")
             ));
-            if let Some(path) = value["path"].as_str() {
-                let _ = gio::AppInfo::launch_default_for_uri(
-                    &format!(
-                        "file://{}",
-                        std::path::Path::new(path).parent().unwrap().display()
-                    ),
-                    None::<&gio::AppLaunchContext>,
-                );
+            if let Some(parent) = value["path"]
+                .as_str()
+                .and_then(|p| std::path::Path::new(p).parent())
+            {
+                let uri = gio::File::for_path(parent).uri();
+                let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
             }
         }
         Command::UpdateCheck => {

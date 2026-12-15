@@ -112,11 +112,17 @@ fn interface(h: HANDLE) -> Result<windows::core::GUID> {
         anyhow::bail!("无法枚举无线网卡")
     };
     let guid = unsafe {
-        if (*list).dwNumberOfItems == 0 {
+        let count = (*list).dwNumberOfItems as usize;
+        if count == 0 {
             WlanFreeMemory(list.cast());
             anyhow::bail!("没有无线网卡")
         }
-        let guid = (*list).InterfaceInfo[0].InterfaceGuid;
+        let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), count);
+        let selected = items
+            .iter()
+            .find(|info| info.isState == wlan_interface_state_connected)
+            .unwrap_or(&items[0]);
+        let guid = selected.InterfaceGuid;
         WlanFreeMemory(list.cast());
         guid
     };
@@ -197,8 +203,15 @@ impl Wifi for Platform {
     async fn snapshot(&self) -> Result<Network> {
         tokio::task::spawn_blocking(|| -> Result<Network> {
             let mut network = super::native_snapshot();
-            let handle = handle()?;
-            let guid = interface(handle.0)?;
+            let Ok(handle) = handle() else {
+                // 无无线服务（如台式机纯有线环境）：保留有线快照，不再强行报错。
+                network.enabled = false;
+                return Ok(network);
+            };
+            let Ok(guid) = interface(handle.0) else {
+                network.enabled = false;
+                return Ok(network);
+            };
             let mut size = 0;
             let mut data = std::ptr::null_mut();
             let code = unsafe {

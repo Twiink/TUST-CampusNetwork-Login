@@ -7,17 +7,25 @@
 //! netlink 解析刻意保守：组播 dump 可能没有 `NLMSG_DONE`，末尾截断消息会被
 //! 丢弃，未知安全套件不会被降级成 WPA2。`watch_network` 加入 `mlme` 组播组，
 //! 并把短时间内的多条事件去抖成一次回调。
-use crate::{Error, NativeNetworkInfo, NativeWifiInfo, NetworkCallback, Result, Status};
+use crate::{
+    default_route_ipv4, is_usable_ipv4, is_usable_ipv6, Error, NativeNetworkInfo, NativeWifiInfo,
+    NetworkCallback, Result, Status,
+};
 use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const NETLINK_GENERIC: i32 = 16;
 const AF_NETLINK: i32 = 16;
 const SOCK_RAW: i32 = 3;
 const SOCK_CLOEXEC: i32 = 0o2000000;
+const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLM_F_REQUEST: u16 = 0x01;
+const NLM_F_MULTI: u16 = 0x02;
 const NLM_F_DUMP: u16 = 0x300;
+const IFF_UP: u32 = 0x1;
+const RT_TABLE_LOCAL: u8 = 255;
 const GENL_ID_CTRL: u16 = 0x10;
 const CTRL_CMD_GETFAMILY: u8 = 3;
 const CTRL_ATTR_FAMILY_ID: u16 = 1;
@@ -270,10 +278,11 @@ fn recv_until_done(fd: i32, out: &mut Vec<u8>) -> Result<()> {
             let hdr_len =
                 u32::from_ne_bytes([out[off], out[off + 1], out[off + 2], out[off + 3]]) as usize;
             let typ = u16::from_ne_bytes([out[off + 4], out[off + 5]]);
-            if hdr_len == 0 || off + hdr_len > out.len() {
+            let flags = u16::from_ne_bytes([out[off + 6], out[off + 7]]);
+            if hdr_len < 16 || off + hdr_len > out.len() {
                 break;
             }
-            if typ == NLMSG_DONE {
+            if typ == NLMSG_DONE || typ == NLMSG_ERROR || (flags & NLM_F_MULTI) == 0 {
                 done = true;
             }
             off += (hdr_len + 3) & !3;
@@ -350,7 +359,7 @@ fn parse_msgs(buf: &[u8], family: u16, mut handler: impl FnMut(u8, &[u8])) {
             let cmd = buf[off + 16];
             handler(cmd, &buf[off + 20..off + msg_len]);
         }
-        off += msg_len;
+        off += (msg_len + 3) & !3;
     }
 }
 
@@ -503,6 +512,28 @@ type InterfaceData = (
     Option<String>,
 );
 
+fn is_virtual_interface(name: &str) -> bool {
+    name == "lo"
+        || [
+            "docker",
+            "br-",
+            "veth",
+            "virbr",
+            "tun",
+            "tap",
+            "tailscale",
+            "wg",
+            "zt",
+            "utun",
+            "podman",
+            "cni",
+            "flannel",
+            "kube",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 fn read_interfaces(preferred_ifindex: Option<u32>) -> Option<InterfaceData> {
     let mut ptr: *mut libc::ifaddrs = std::ptr::null_mut();
     let ret = unsafe { libc::getifaddrs(&mut ptr) };
@@ -511,28 +542,92 @@ fn read_interfaces(preferred_ifindex: Option<u32>) -> Option<InterfaceData> {
     }
     let list = IfaddrsList { ptr: ptr.cast() };
 
+    let route_ip = default_route_ipv4();
+    let mut selected_ifindex = None;
+
+    // 1) 若 WiFi 接口已获得可用 IPv4，优先使用该接口。
+    if let Some(pref) = preferred_ifindex {
+        let mut cursor = list.ptr;
+        while !cursor.is_null() {
+            let entry = unsafe { &*cursor };
+            cursor = entry.next;
+            if entry.addr.is_null()
+                || entry.name.is_null()
+                || (entry.flags & IFF_UP) == 0
+                || unsafe { libc::if_nametoindex(entry.name) } != pref
+            {
+                continue;
+            }
+            if unsafe { *entry.addr }.sa_family == AF_INET {
+                let addr = unsafe { &*(entry.addr.cast::<SockaddrIn>()) };
+                if is_usable_ipv4(Ipv4Addr::from(addr.addr)) {
+                    selected_ifindex = Some(pref);
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2) WiFi 未连或无可用 IPv4 时（如有线网/多网卡），按内核路由选出的出站 IPv4 匹配接口。
+    if selected_ifindex.is_none() {
+        if let Some(ref target_ip) = route_ip {
+            let mut cursor = list.ptr;
+            while !cursor.is_null() {
+                let entry = unsafe { &*cursor };
+                cursor = entry.next;
+                if entry.addr.is_null() || entry.name.is_null() || (entry.flags & IFF_UP) == 0 {
+                    continue;
+                }
+                if unsafe { *entry.addr }.sa_family == AF_INET {
+                    let addr = unsafe { &*(entry.addr.cast::<SockaddrIn>()) };
+                    if format_inet(&addr.addr) == *target_ip {
+                        selected_ifindex = Some(unsafe { libc::if_nametoindex(entry.name) });
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3) 兜底枚举：优先 10.x 物理 UP 接口，其次首个可用物理 UP 接口，排除虚拟网卡与 APIPA。
+    if selected_ifindex.is_none() {
+        let mut fallback = None;
+        let mut cursor = list.ptr;
+        while !cursor.is_null() {
+            let entry = unsafe { &*cursor };
+            cursor = entry.next;
+            if entry.addr.is_null() || entry.name.is_null() || (entry.flags & IFF_UP) == 0 {
+                continue;
+            }
+            let name = unsafe { std::ffi::CStr::from_ptr(entry.name).to_string_lossy() };
+            if is_virtual_interface(&name) {
+                continue;
+            }
+            if unsafe { *entry.addr }.sa_family == AF_INET {
+                let addr = unsafe { &*(entry.addr.cast::<SockaddrIn>()) };
+                let ip = Ipv4Addr::from(addr.addr);
+                if !is_usable_ipv4(ip) {
+                    continue;
+                }
+                let idx = unsafe { libc::if_nametoindex(entry.name) };
+                if addr.addr[0] == 10 {
+                    selected_ifindex = Some(idx);
+                    break;
+                }
+                if fallback.is_none() {
+                    fallback = Some(idx);
+                }
+            }
+        }
+        if selected_ifindex.is_none() {
+            selected_ifindex = fallback.or(preferred_ifindex);
+        }
+    }
+
     let mut ipv4 = None;
     let mut ipv6 = None;
     let mut mac = None;
     let mut mask = None;
-    let mut selected_ifindex = preferred_ifindex;
-    let mut cursor = list.ptr;
-    // `getifaddrs` 的返回顺序没有保证，同一条目也可能分散在多个地址族中。
-    // 因此先选定一个非回环 IPv4 接口，再只读取该接口的 IPv6/MAC，避免把
-    // 不同网卡的数据拼成一个虚假的网络快照。
-    while selected_ifindex.is_none() && !cursor.is_null() {
-        let entry = unsafe { &*cursor };
-        cursor = entry.next;
-        if entry.addr.is_null() || entry.name.is_null() {
-            continue;
-        }
-        if unsafe { *entry.addr }.sa_family == AF_INET {
-            let addr = unsafe { &*(entry.addr.cast::<SockaddrIn>()) };
-            if addr.addr[0] != 127 {
-                selected_ifindex = Some(unsafe { libc::if_nametoindex(entry.name) });
-            }
-        }
-    }
     let mut cursor = list.ptr;
     while !cursor.is_null() {
         let entry = unsafe { &*cursor };
@@ -555,20 +650,17 @@ fn read_interfaces(preferred_ifindex: Option<u32>) -> Option<InterfaceData> {
         let family = unsafe { *entry.addr }.sa_family;
         if family == AF_INET {
             let addr = unsafe { &*(entry.addr.cast::<SockaddrIn>()) };
-            let current_ifindex = unsafe { libc::if_nametoindex(entry.name) };
-            if ipv4.is_none() && addr.addr[0] != 127 {
+            let ip = Ipv4Addr::from(addr.addr);
+            if ipv4.is_none() && is_usable_ipv4(ip) {
                 ipv4 = Some(format_inet(&addr.addr));
                 if !entry.netmask.is_null() {
                     let netmask = unsafe { &*(entry.netmask.cast::<SockaddrIn>()) };
                     mask = Some(format_inet(&netmask.addr));
                 }
-                selected_ifindex = Some(current_ifindex);
             }
         } else if family == AF_PACKET {
             let addr = unsafe { &*(entry.addr.cast::<SockaddrLl>()) };
-            let current_ifindex = unsafe { libc::if_nametoindex(entry.name) };
-            let is_wifi = selected_ifindex == Some(current_ifindex);
-            if is_wifi && addr.halen >= 6 {
+            if addr.halen >= 6 {
                 mac = Some(format!(
                     "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
                     addr.addr[0],
@@ -581,11 +673,13 @@ fn read_interfaces(preferred_ifindex: Option<u32>) -> Option<InterfaceData> {
             }
         } else if family == AF_INET6 && ipv6.is_none() {
             let addr = unsafe { &*(entry.addr.cast::<SockaddrIn6>()) };
-            let text = format_inet6(&addr.addr);
-            if !text.starts_with("fe80") && !text.starts_with("::1") {
-                ipv6 = Some(text);
+            if is_usable_ipv6(Ipv6Addr::from(addr.addr)) {
+                ipv6 = Some(format_inet6(&addr.addr));
             }
         }
+    }
+    if ipv4.is_none() {
+        ipv4 = route_ip;
     }
     if ipv4.is_none() && ipv6.is_none() && mac.is_none() {
         None
@@ -600,6 +694,19 @@ fn read_route() -> Option<String> {
         return None;
     }
     let socket = Socket { fd };
+    let timeout = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 200_000,
+    };
+    unsafe {
+        libc::setsockopt(
+            socket.fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            &timeout as *const libc::timeval as *const libc::c_void,
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        );
+    }
     let addr = SockaddrNl {
         nl_family: AF_NETLINK as u16,
         nl_pad: 0,
@@ -681,20 +788,25 @@ fn parse_routes(out: &[u8]) -> Option<String> {
         }
         let typ = u16::from_ne_bytes([out[off + 4], out[off + 5]]);
         if typ == 24 && msg_len >= attrs_offset {
-            // RTM_NEWROUTE
-            let attrs = &out[off + attrs_offset..off + msg_len];
-            let mut gw = None;
-            let mut metric = 0;
-            parse_attrs(attrs, &mut |typ, data| {
-                if typ == RTA_GATEWAY && data.len() >= 4 {
-                    gw = Some([data[0], data[1], data[2], data[3]]);
-                } else if typ == RTA_PRIORITY && data.len() >= 4 {
-                    metric = u32::from_ne_bytes([data[0], data[1], data[2], data[3]]);
+            // RTM_NEWROUTE：仅采纳 IPv4 默认路由（dst_len == 0），排除子网路由和 local 表。
+            let family = out[off + 16];
+            let dst_len = out[off + 17];
+            let table = out[off + 20];
+            if family == AF_INET as u8 && dst_len == 0 && table != RT_TABLE_LOCAL {
+                let attrs = &out[off + attrs_offset..off + msg_len];
+                let mut gw = None;
+                let mut metric = 0;
+                parse_attrs(attrs, &mut |typ, data| {
+                    if typ == RTA_GATEWAY && data.len() >= 4 {
+                        gw = Some([data[0], data[1], data[2], data[3]]);
+                    } else if typ == RTA_PRIORITY && data.len() >= 4 {
+                        metric = u32::from_ne_bytes([data[0], data[1], data[2], data[3]]);
+                    }
+                });
+                if gw.is_some() && metric < best_metric {
+                    best_metric = metric;
+                    gateway = gw.map(|addr| format_inet(&addr));
                 }
-            });
-            if gw.is_some() && metric < best_metric {
-                best_metric = metric;
-                gateway = gw.map(|addr| format_inet(&addr));
             }
         }
         off += (msg_len + 3) & !3;
@@ -912,11 +1024,13 @@ fn wifi_snapshot() -> Result<NativeWifiInfo> {
     let sock = open_socket()?;
     let (_, family_raw) = ctrl_get_family(sock.fd)?;
     let mut family_id = None;
-    parse_attrs(&family_raw[20..], &mut |typ, data| {
-        if typ == CTRL_ATTR_FAMILY_ID && data.len() >= 2 {
-            family_id = Some(u16::from_ne_bytes([data[0], data[1]]));
-        }
-    });
+    if let Some(attrs) = family_raw.get(20..) {
+        parse_attrs(attrs, &mut |typ, data| {
+            if typ == CTRL_ATTR_FAMILY_ID && data.len() >= 2 {
+                family_id = Some(u16::from_ne_bytes([data[0], data[1]]));
+            }
+        });
+    }
     let family_id =
         family_id.ok_or_else(|| Error::new(Status::GenericFailure, "nl80211 family not found"))?;
 

@@ -15,7 +15,38 @@ use windows::{
     core::w,
 };
 static WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static CALLS: OnceLock<mpsc::Sender<Call>> = OnceLock::new();
+
+fn copy_utf16(dest: &mut [u16], text: &str) {
+    let limit = dest.len().saturating_sub(1);
+    let mut written = 0usize;
+    let mut unit = [0u16; 2];
+    for ch in text.chars() {
+        let encoded = ch.encode_utf16(&mut unit);
+        if written + encoded.len() > limit {
+            break;
+        }
+        dest[written..written + encoded.len()].copy_from_slice(encoded);
+        written += encoded.len();
+    }
+    dest[written] = 0;
+}
+
+unsafe fn add_tray_icon(h: HWND) {
+    let mut icon = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: h,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_APP + 1,
+        hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+        ..Default::default()
+    };
+    copy_utf16(&mut icon.szTip, "NetMate");
+    let _ = Shell_NotifyIconW(NIM_ADD, &icon);
+}
+
 fn send(command: Command) {
     if let Some(tx) = CALLS.get() {
         let (reply, _) = oneshot::channel();
@@ -23,12 +54,18 @@ fn send(command: Command) {
     }
 }
 unsafe extern "system" fn proc(h: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let taskbar_msg = TASKBAR_CREATED.load(std::sync::atomic::Ordering::Relaxed);
+    if taskbar_msg != 0 && message == taskbar_msg {
+        add_tray_icon(h);
+        return LRESULT(0);
+    }
     match message {
         m if m == WM_APP + 1 => {
             if lparam.0 as u32 == WM_LBUTTONUP {
                 send(Command::OpenUi)
-            } else if lparam.0 as u32 == WM_RBUTTONUP {
-                let menu = CreatePopupMenu().unwrap();
+            } else if lparam.0 as u32 == WM_RBUTTONUP
+                && let Ok(menu) = CreatePopupMenu()
+            {
                 for (id, text) in [
                     (1, w!("打开 NetMate")),
                     (2, w!("立即登录")),
@@ -42,6 +79,7 @@ unsafe extern "system" fn proc(h: HWND, message: u32, wparam: WPARAM, lparam: LP
                 let _ = GetCursorPos(&mut point);
                 let _ = SetForegroundWindow(h);
                 let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, None, h, None);
+                let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0));
                 let _ = DestroyMenu(menu);
             }
             LRESULT(0)
@@ -65,6 +103,10 @@ unsafe extern "system" fn proc(h: HWND, message: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        WM_CLOSE => {
+            let _ = DestroyWindow(h);
+            LRESULT(0)
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
             LRESULT(0)
@@ -79,7 +121,13 @@ pub fn start(
     CALLS.set(calls).ok();
     let (tx, rx) = oneshot::channel();
     std::thread::spawn(move || unsafe {
-        let instance = GetModuleHandleW(None).unwrap();
+        let Ok(instance) = GetModuleHandleW(None) else {
+            return;
+        };
+        TASKBAR_CREATED.store(
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance.into(),
@@ -87,7 +135,7 @@ pub fn start(
             ..Default::default()
         };
         RegisterClassW(&class);
-        let h = CreateWindowExW(
+        let Ok(h) = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("NetMateTray"),
             w!("NetMate"),
@@ -100,28 +148,25 @@ pub fn start(
             None,
             Some(instance.into()),
             None,
-        )
-        .unwrap();
-        let mut icon = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: h,
-            uID: 1,
-            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-            uCallbackMessage: WM_APP + 1,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap(),
-            ..Default::default()
+        ) else {
+            return;
         };
-        let title: Vec<u16> = "NetMate".encode_utf16().collect();
-        icon.szTip[..title.len()].copy_from_slice(&title);
-        let _ = Shell_NotifyIconW(NIM_ADD, &icon);
+        add_tray_icon(h);
         WINDOW.store(h.0 as isize, std::sync::atomic::Ordering::Relaxed);
         let _ = tx.send(h.0 as isize);
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let icon = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: h,
+            uID: 1,
+            ..Default::default()
+        };
         let _ = Shell_NotifyIconW(NIM_DELETE, &icon);
+        WINDOW.store(0, std::sync::atomic::Ordering::Relaxed);
     });
     tokio::spawn(async move {
         if let Ok(raw) = rx.await {
@@ -135,23 +180,29 @@ pub fn start(
                         uFlags: NIF_TIP,
                         ..Default::default()
                     };
-                    let tip: Vec<u16> = format!(
+                    let tip = format!(
                         "NetMate · {}",
                         if state.internet_reachable {
                             "已联网"
                         } else {
                             "等待网络"
                         }
-                    )
-                    .encode_utf16()
-                    .take(127)
-                    .collect();
-                    icon.szTip[..tip.len()].copy_from_slice(&tip);
+                    );
+                    copy_utf16(&mut icon.szTip, &tip);
                     let _ = Shell_NotifyIconW(NIM_MODIFY, &icon);
                 }
             }
         }
     })
+}
+
+pub fn shutdown() {
+    let raw = WINDOW.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 pub fn notify(title: &str, message: &str) {
@@ -168,10 +219,8 @@ pub fn notify(title: &str, message: &str) {
             dwInfoFlags: NIIF_INFO,
             ..Default::default()
         };
-        let title: Vec<u16> = title.encode_utf16().take(63).collect();
-        let message: Vec<u16> = message.encode_utf16().take(255).collect();
-        data.szInfoTitle[..title.len()].copy_from_slice(&title);
-        data.szInfo[..message.len()].copy_from_slice(&message);
+        copy_utf16(&mut data.szInfoTitle, title);
+        copy_utf16(&mut data.szInfo, message);
         let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
     }
 }

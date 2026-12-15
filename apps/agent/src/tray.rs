@@ -81,16 +81,28 @@ pub fn start(
         }
     }
     tokio::spawn(async move {
-        if let Ok(handle) = (Tray {
-            calls,
-            online: false,
-        })
-        .spawn()
-        .await
-        {
-            while state.changed().await.is_ok() {
-                let online = state.borrow_and_update().internet_reachable;
-                handle.update(|tray| tray.online = online).await;
+        let mut backoff = Duration::from_secs(2);
+        loop {
+            let online = state.borrow().internet_reachable;
+            match (Tray {
+                calls: calls.clone(),
+                online,
+            })
+            .spawn()
+            .await
+            {
+                Ok(handle) => {
+                    while state.changed().await.is_ok() {
+                        let online = state.borrow_and_update().internet_reachable;
+                        handle.update(|tray| tray.online = online).await;
+                    }
+                    break;
+                }
+                Err(_) => {
+                    // 开机自启时桌面面板 / StatusNotifierWatcher 可能尚未就绪，退避重试。
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                }
             }
         }
     })

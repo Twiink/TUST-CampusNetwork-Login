@@ -355,16 +355,26 @@ impl Network {
         serde_json::to_string(&(&self.ssid, &self.bssid, &self.security, &self.ipv4)).unwrap()
     }
 
-    /// 同时拿到 SSID 和 IPv4 才认为 WiFi 已连接；只有 SSID 仍可能在等待 DHCP。
+    /// 已获得可用 IPv4 地址即认为已连接（同时涵盖 WiFi 与有线网络）；
+    /// WiFi 仅关联但尚未完成 DHCP 时 `ipv4` 为 `None`，仍判定为未就绪。
     pub fn connected(&self) -> bool {
-        self.ssid.is_some() && self.ipv4.is_some()
+        self.ipv4.is_some()
+    }
+
+    /// 是否为无 SSID 的有线（或定位未授权降级后的路由）IPv4 连接。
+    pub fn is_wired(&self) -> bool {
+        self.ssid.is_none() && self.ipv4.is_some()
     }
 
     /// 判断当前快照是否匹配一条规则。
     ///
     /// SSID 必须完全相同；BSSID 比较忽略大小写；安全类型先由
     /// [`security_matches`] 归一化，因此 `WPA2-PSK` 和 `wpa2` 可以匹配。
+    /// 空 SSID 规则仅用于匹配无 SSID 的有线连接。
     pub fn matches(&self, w: &WifiRule) -> bool {
+        if w.ssid.is_empty() {
+            return self.is_wired();
+        }
         self.ssid.as_ref() == Some(&w.ssid)
             && w.bssid.as_ref().is_none_or(|b| {
                 self.bssid
