@@ -29,7 +29,7 @@ def main():
     host = platform.system()
     # 只有 Linux/Windows 的界面是本仓库内的 Rust crate；macOS 改用 Swift
     # 编译 AppKit 窗口和菜单栏宿主，因此不能把 netmate-ui 加进这条 Cargo 命令。
-    command = ['cargo', 'build', '--locked', '-p', 'netmate-agent']
+    command = ['cargo', 'build', '--locked', '-p', 'netmate-agent', '-p', 'netmate-cli']
     target = None
     if host == 'Windows':
         arch = 'aarch64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'

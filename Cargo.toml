@@ -1,7 +1,7 @@
 [workspace]
-members = ["packages/netmate-ipc", "packages/netmate-platform", "packages/netmate-core", "apps/agent", "apps/native-ui"]
+members = ["packages/netmate-ipc", "packages/netmate-platform", "packages/netmate-core", "apps/agent", "apps/native-ui", "apps/cli"]
 resolver = "2"
-default-members = ["packages/netmate-ipc", "packages/netmate-core", "packages/netmate-platform", "apps/agent", "apps/native-ui"]
+default-members = ["packages/netmate-ipc", "packages/netmate-core", "packages/netmate-platform", "apps/agent", "apps/native-ui", "apps/cli"]
 
 [workspace.package]
 version = "2.1.0"

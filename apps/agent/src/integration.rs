@@ -148,7 +148,7 @@ pub fn apply_update(args: &[String]) -> Result<()> {
         }
         // 校验外层 bundle 及全部内置可执行文件签名（避免依赖已弃用的 `--deep`）。
         let macos_dir = extracted.join("Contents/MacOS");
-        for binary in ["netmate-agent", "netmate-host", "netmate-ui"] {
+        for binary in ["netmate-agent", "netmate-cli", "netmate-host", "netmate-ui"] {
             let path = macos_dir.join(binary);
             if !std::process::Command::new("/usr/bin/codesign")
                 .args(["--verify", "--strict"])

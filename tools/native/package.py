@@ -81,7 +81,7 @@ def main():
     output = ROOT / 'dist-native'
     output.mkdir(exist_ok=True)
     if not args.skip_build:
-        packages = ['-p', 'netmate-agent'] + ([] if host == 'Darwin' else ['-p', 'netmate-ui'])
+        packages = ['-p', 'netmate-agent', '-p', 'netmate-cli'] + ([] if host == 'Darwin' else ['-p', 'netmate-ui'])
         run('cargo', 'build', '--release', '--locked', *packages, *target)
         if host == 'Darwin':
             run('swift', 'build', '-c', 'release', '-Xswiftc', '-Osize', cwd=ROOT / 'apps/macos')
@@ -93,11 +93,14 @@ def main():
             # 因此先组装一次 usr/ 树，再分别交给 dpkg-deb 或 rpmbuild，避免两份
             # 安装路径逐渐不一致。
             lib = stage / 'usr/lib/netmate-native'; lib.mkdir(parents=True)
-            for name in ('netmate-agent', 'netmate-ui'):
+            for name in ('netmate-agent', 'netmate-cli', 'netmate-ui'):
                 shutil.copy2(binary / name, lib / name)
             launch = stage / 'usr/bin'; launch.mkdir(parents=True)
             (launch / 'netmate').symlink_to('../lib/netmate-native/netmate-ui')
             (launch / 'netmate-agent').symlink_to('../lib/netmate-native/netmate-agent')
+            (launch / 'netmate-cli').symlink_to('../lib/netmate-native/netmate-cli')
+            skill = stage / 'usr/share/doc/netmate-native/skills/netmate-cli'; skill.mkdir(parents=True)
+            shutil.copy2(ROOT / 'skills/netmate-cli/SKILL.md', skill / 'SKILL.md')
             applications = stage / 'usr/share/applications'; applications.mkdir(parents=True)
             (applications / 'com.netmate.native.ui.desktop').write_text(
                 '[Desktop Entry]\n'
@@ -144,7 +147,7 @@ def main():
                     f'%description\nNetMate native desktop application.\n\n'
                     f'%install\nmkdir -p %{{buildroot}}/usr\ncp -a "{stage}/usr/." %{{buildroot}}/usr/\n\n'
                     f'%preun\npkill -x netmate-ui 2>/dev/null || true\npkill -x netmate-agent 2>/dev/null || true\n\n'
-                    f'%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/bin/netmate-agent\n/usr/share/applications/com.netmate.native.ui.desktop\n'
+                    f'%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/bin/netmate-agent\n/usr/bin/netmate-cli\n/usr/share/doc/netmate-native/skills/netmate-cli/SKILL.md\n/usr/share/applications/com.netmate.native.ui.desktop\n'
                 )
                 run('rpmbuild', '--define', f'_topdir {top}', '-bb', spec)
                 for file in (top / 'RPMS').rglob('*.rpm'):
@@ -154,8 +157,10 @@ def main():
             # NSIS 安装器刻意采用当前用户级安装：不请求管理员权限，也不写
             # HKCU 以外的全局注册表。安装与卸载前均先停止运行中的进程，避免
             # 升级覆盖报文件占用或卸载残留后台；同时写入标准 HKCU ARP 卸载项。
-            for name in ('netmate-agent.exe', 'netmate-ui.exe'):
+            for name in ('netmate-agent.exe', 'netmate-cli.exe', 'netmate-ui.exe'):
                 shutil.copy2(binary / name, stage / name)
+            skill = stage / 'skills/netmate-cli'; skill.mkdir(parents=True)
+            shutil.copy2(ROOT / 'skills/netmate-cli/SKILL.md', skill / 'SKILL.md')
             installer = stage / 'installer.nsi'
             uninstall_key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\NetMate'
             installer.write_text(f'''Unicode true
@@ -176,7 +181,10 @@ nsExec::ExecToLog 'taskkill /F /IM netmate-agent.exe'
 Sleep 300
 SetOutPath "$INSTDIR"
 File "{stage / 'netmate-agent.exe'}"
+File "{stage / 'netmate-cli.exe'}"
 File "{stage / 'netmate-ui.exe'}"
+SetOutPath "$INSTDIR\\skills\\netmate-cli"
+File "{stage / 'skills/netmate-cli/SKILL.md'}"
 CreateShortcut "$SMPROGRAMS\\NetMate.lnk" "$INSTDIR\\netmate-ui.exe"
 WriteUninstaller "$INSTDIR\\Uninstall.exe"
 WriteRegStr HKCU "{uninstall_key}" "DisplayName" "NetMate"
@@ -199,6 +207,10 @@ DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "NetMate
 DeleteRegKey HKCU "{uninstall_key}"
 Delete "$INSTDIR\\netmate-ui.exe"
 Delete "$INSTDIR\\netmate-agent.exe"
+Delete "$INSTDIR\\netmate-cli.exe"
+Delete "$INSTDIR\\skills\\netmate-cli\\SKILL.md"
+RMDir "$INSTDIR\\skills\\netmate-cli"
+RMDir "$INSTDIR\\skills"
 Delete "$INSTDIR\\Uninstall.exe"
 RMDir "$INSTDIR"
 SectionEnd
@@ -206,12 +218,15 @@ SectionEnd
             makensis = shutil.which('makensis') or str(Path(os.environ.get('ProgramFiles(x86)', 'C:/Program Files (x86)')) / 'NSIS/makensis.exe')
             run(makensis, installer)
         else:
-            # App bundle 内包含三个可执行文件：Rust 后台、AppKit 主窗口和
-            # 菜单栏宿主。正式签名时内外层均保留 Hardened Runtime 与时间戳，
+            # App bundle 内包含 Rust 后台、CLI、AppKit 主窗口和菜单栏宿主。
+            # 正式签名时内外层均保留 Hardened Runtime 与时间戳，
             # 先签内层 helper 再签整个 .app bundle，避免外层重签覆盖内层签名。
             import plistlib
             app = stage / 'NetMate.app'; executables = app / 'Contents/MacOS'; executables.mkdir(parents=True)
             shutil.copy2(binary / 'netmate-agent', executables / 'netmate-agent')
+            shutil.copy2(binary / 'netmate-cli', executables / 'netmate-cli')
+            skill = app / 'Contents/Resources/skills/netmate-cli'; skill.mkdir(parents=True)
+            shutil.copy2(ROOT / 'skills/netmate-cli/SKILL.md', skill / 'SKILL.md')
             for name in ('netmate-ui', 'netmate-host'):
                 dst = executables / name
                 shutil.copy2(ROOT / 'apps/macos/.build/release' / name, dst)
@@ -221,7 +236,7 @@ SectionEnd
             entitlements = ROOT / 'apps/macos/NetMate.entitlements'
             identity = os.environ.get('APPLE_SIGNING_IDENTITY', '-')
             sign_flags = ['--options', 'runtime', '--timestamp'] if identity != '-' else ['--options', 'runtime']
-            for name in ('netmate-agent', 'netmate-host'):
+            for name in ('netmate-agent', 'netmate-cli', 'netmate-host'):
                 file = executables / name
                 # WiFi 事件权限只属于已签名的 CoreWLAN 宿主。ad-hoc 签名无法
                 # 承载受限 entitlement，附加后会破坏签名或导致启动被系统拒绝。

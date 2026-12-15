@@ -26,6 +26,7 @@ NetMate 是 TUST 校园网自动认证与 WiFi 连接管理器。2.0 使用系�
 - 认证成功后继续探测互联网；认证成功但外网不可达时会明确报告，而不是误判为在线。
 - 心跳默认 30 秒，可配置失败阈值、重连次数和冷却时间。
 - 日志支持分类/级别/关键词/时间筛选、稳定游标分页和文件导出，密码字段会脱敏。
+- 桌面 CLI 提供 AI 可发现的 JSON 命令说明，可管理配置、日志、状态、后台和签名更新；密码只在本机终端无回显录入。
 - 系统通知、开机自启、托盘/菜单栏、日志清理和签名更新。
 
 ## 下载与安装
@@ -257,6 +258,37 @@ UI 启动
 | `update_check` / `update_download` / `update_install`     | 检查、下载、安装签名更新               |
 | `open_ui` / `quit`                                        | 拉起界面 / 完整退出后台                |
 | `network_changed` / `system_suspend` / `monitor_degraded` | 平台事件通知                           |
+
+## 桌面 CLI
+
+安装包包含独立的 `netmate-cli`，与正在运行的桌面后台通过现有本地 IPC 通信。Linux 可直接调用 `netmate-cli`；Windows 运行 `%LOCALAPPDATA%\Programs\NetMate\netmate-cli.exe`；macOS 运行 `/Applications/NetMate.app/Contents/MacOS/netmate-cli`。CLI 不会为状态查询自动启动后台。Linux 可执行文件位于 `/usr/lib/netmate-native/netmate-cli`。
+
+```bash
+# 为 AI 或脚本发现当前安装版本的完整命令参数
+netmate-cli schema --json
+
+# 查询状态、诊断和公开配置
+netmate-cli status --json
+netmate-cli doctor --json
+netmate-cli config show --json
+
+# 查询最近一天的错误日志；下一页可用返回的 nextCursor
+netmate-cli logs list --level error --since 24h --json
+
+# 读取/修改经过校验的公开设置
+netmate-cli settings get heartbeatIntervalSeconds --json
+netmate-cli settings set heartbeatIntervalSeconds 45 --json
+
+# 添加账号时，密码仅在当前交互终端无回显输入
+netmate-cli account add --username student --isp campus
+
+# 高影响操作须由用户确认后添加 --yes 执行
+netmate-cli agent start --yes
+```
+
+非交互自动化须在得到用户确认后再附加 `--yes`；示例中的 `agent start --yes` 仅用于确认过后台启动副作用的任务。
+
+高影响操作在交互终端要求确认；无交互模式须显式传 `--yes`，返回错误也提供稳定的 `error.code` 与说明。AI 应先向用户说明日志清理、账号/规则删除、WiFi 连接、认证和后台启停、安装更新的影响，再执行已获确认的命令。CLI 不接受命令行明文密码，`account add`、`account update --set-password`、`wifi add --set-password` 和 `wifi update --set-password` 仅从用户本机终端无回显读取。AI 不读取或转发密码。可选的 AI 使用指引随包安装为 `skills/netmate-cli/SKILL.md`；源码仓库版本见 `skills/netmate-cli/SKILL.md`。
 
 ## 配置、凭据与日志
 
