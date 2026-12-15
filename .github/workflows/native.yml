@@ -45,9 +45,17 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: python3 -m unittest discover -s shell/git-hooks -p 'test_*.py'
+      - run: python3 -m unittest discover -s tools/native -p 'test_*.py'
       - run: cargo build --locked --release -p netmate-agent -p netmate-ui
       - run: python3 tools/native/package.py --skip-build --format deb
       - run: python3 tools/native/package.py --skip-build --format rpm
+      - name: Record Linux package sizes
+        run: |
+          {
+            echo "### Linux (${{ matrix.arch }}) Package Sizes"
+            python3 -c 'import json; d=json.loads(open("dist-native/package-sizes.json").read()); print("\n".join(f"- `{k}`: {v/1048576:.2f} MiB ({v} bytes)" for k,v in d.items()))'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build controlled OS adapter for UI tests
         run: cargo build --locked --release -p netmate-agent --features test-driver --target-dir target/ui-test
       - run: python3 tools/native/smoke_ipc.py target/ui-test/release/netmate-agent
@@ -109,6 +117,13 @@ jobs:
       - run: python tools/native/smoke_windows.py
       - run: choco install nsis -y --no-progress
       - run: python tools/native/package.py --skip-build --format exe
+      - name: Record Windows package sizes
+        shell: bash
+        run: |
+          {
+            echo "### Windows (${{ matrix.arch }}) Package Sizes"
+            python -c 'import json; d=json.loads(open("dist-native/package-sizes.json").read()); print("\n".join(f"- `{k}`: {v/1048576:.2f} MiB ({v} bytes)" for k,v in d.items()))'
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: python tools/native/measure_desktop.py target/release/netmate-agent.exe --seconds 600 --out dist-native/windows-background.json
       - run: python tools/native/check_budget.py dist-native/windows-background.json
       - run: python tools/native/measure_desktop.py target/release/netmate-agent.exe --ui --seconds 60 --out dist-native/windows-foreground.json
@@ -158,6 +173,12 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: ${{ inputs.release && vars.APPLE_SIGNING_IDENTITY || '-' }}
         run: python3 tools/native/package.py --skip-build --format mac
+      - name: Record macOS package sizes
+        run: |
+          {
+            echo "### macOS (arm64) Package Sizes"
+            python3 -c 'import json; d=json.loads(open("dist-native/package-sizes.json").read()); print("\n".join(f"- `{k}`: {v/1048576:.2f} MiB ({v} bytes)" for k,v in d.items()))'
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: python3 -m pip install psutil --break-system-packages
       - name: Measure packaged processes
         run: |

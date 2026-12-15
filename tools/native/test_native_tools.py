@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Unit tests for native packaging, manifest signing, APK budget and measurement guards."""
+import base64
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import check_budget  # noqa: E402
+import check_windows_imports  # noqa: E402
+
+HAS_CRYPTO = importlib.util.find_spec('cryptography') is not None
+
+
+class CheckApkTests(unittest.TestCase):
+    def _write_apk(self, directory, entries):
+        apk = Path(directory) / 'test.apk'
+        with zipfile.ZipFile(apk, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+            for name, content in entries.items():
+                zf.writestr(name, content)
+        return apk
+
+    def _run_check(self, apk):
+        return subprocess.run(
+            [sys.executable, str(TOOLS_DIR / 'check_apk.py'), str(apk)],
+            text=True,
+            capture_output=True,
+        )
+
+    def test_valid_pure_kotlin_apk_passes_with_breakdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = self._write_apk(
+                tmp,
+                {
+                    'classes.dex': b'dex\n039\0' + b'\x00' * 1024,
+                    'resources.arsc': b'\x02\x00' + b'\x00' * 256,
+                    'assets/dexopt/baseline.prof': b'prof',
+                },
+            )
+            result = self._run_check(apk)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('APK budget passed', result.stdout)
+            self.assertIn('dex=', result.stdout)
+
+    def test_rejects_embedded_native_so_and_js_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad in ('lib/arm64-v8a/libhermes.so', 'assets/index.android.bundle'):
+                apk = self._write_apk(
+                    tmp,
+                    {
+                        'classes.dex': b'dex',
+                        'assets/dexopt/baseline.prof': b'prof',
+                        bad: b'payload',
+                    },
+                )
+                result = self._run_check(apk)
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_rejects_missing_baseline_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = self._write_apk(tmp, {'classes.dex': b'dex'})
+            result = self._run_check(apk)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Baseline Profile missing', result.stderr)
+
+
+class CheckBudgetTests(unittest.TestCase):
+    def test_valid_desktop_background_report_passes(self):
+        samples = [{'memoryBytes': 20 * 1048576} for _ in range(130)]
+        report = {
+            'mode': 'background',
+            'peakMemoryBytes': 22 * 1048576,
+            'cpuSingleCorePercent': 0.05,
+            'peakSwapPssBytes': 0,
+            'samples': samples,
+        }
+        check_budget.check_report(report, android=False)
+
+    def test_rejects_cpu_and_memory_growth_violations(self):
+        with self.assertRaises(SystemExit):
+            check_budget.check_report(
+                {
+                    'mode': 'background',
+                    'peakMemoryBytes': 20 * 1048576,
+                    'cpuSingleCorePercent': 0.5,
+                    'samples': [],
+                }
+            )
+        growing = [{'memoryBytes': (10 + i * 0.1) * 1048576} for i in range(130)]
+        with self.assertRaises(SystemExit):
+            check_budget.check_report(
+                {
+                    'mode': 'background',
+                    'peakMemoryBytes': 30 * 1048576,
+                    'cpuSingleCorePercent': 0.05,
+                    'samples': growing,
+                }
+            )
+
+
+class CheckWindowsImportsTests(unittest.TestCase):
+    def test_rejects_invalid_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / 'bad.exe'
+            bad.write_bytes(b'NOT_PE')
+            with self.assertRaises(ValueError):
+                check_windows_imports.imports(bad)
+
+
+@unittest.skipUnless(HAS_CRYPTO, 'cryptography is not installed')
+class ManifestTests(unittest.TestCase):
+    def test_signs_and_verifies_complete_release_assets(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        import manifest
+
+        key = Ed25519PrivateKey.generate()
+        priv_b64 = base64.b64encode(
+            key.private_bytes(
+                serialization.Encoding.Raw,
+                serialization.PrivateFormat.Raw,
+                serialization.NoEncryption(),
+            )
+        ).decode()
+        pub_b64 = base64.b64encode(
+            key.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )
+        ).decode()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp)
+            for name in manifest.expected_asset_names('2.0.0'):
+                (assets / name).write_bytes(f'fixture-{name}'.encode())
+
+            releases = manifest.generate_manifest(
+                assets,
+                '2.0.0',
+                'https://github.com/Twiink/TUST-CampusNetwork-Login/releases/download/v2.0.0',
+                priv_b64,
+                pub_b64,
+            )
+            self.assertEqual(len(releases), 8)
+            parsed = json.loads((assets / 'native-updates.json').read_text())
+            self.assertEqual(len(parsed), 8)
+            sums = (assets / 'SHA256SUMS').read_text()
+            self.assertIn('native-updates.json', sums)
+            self.assertIn('NetMate-2.0.0-android.apk', sums)
+
+            # Reject HTTP base URL
+            with self.assertRaises(SystemExit):
+                manifest.generate_manifest(
+                    assets, '2.0.0', 'http://example.com/releases', priv_b64, pub_b64
+                )
+
+
+if __name__ == '__main__':
+    unittest.main()

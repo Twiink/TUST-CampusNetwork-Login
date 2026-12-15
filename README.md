@@ -328,7 +328,7 @@ CI 还覆盖 AT-SPI/Xvfb、Windows UI Automation、macOS XCTest、Android instru
 - 修改 `Command`、`Snapshot` 或字段语义时，必须同步更新四个客户端，并在必要时提升 `packages/netmate-ipc/src/protocol.rs` 的 `VERSION`。
 - 密码、令牌、Cookie 和含凭据连接串只能进入系统凭据存储；日志、错误、导出和提交内容都必须脱敏。
 - 认证和恢复逻辑优先写纯函数或可注入的 `Wifi` trait 测试，不依赖真实校园门户。
-- 原生 UI 的页面结构和视觉行为以 `apps/native-ui/src/linux.rs` 为基准，Windows/AppKit/Android 保持同一信息架构。
+- 原生 UI 的页面结构和视觉行为以 `apps/native-ui/src/linux/` 为基准，Windows/AppKit/Android 保持同一信息架构。
 
 ## 常见问题
 

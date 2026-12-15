@@ -1,4 +1,4 @@
-.PHONY: help dev build dist dist-deb dist-rpm dist-win dist-mac dist-android dev-android test test-android lint fmt fmt-check hooks
+.PHONY: help dev build dist dist-deb dist-rpm dist-win dist-mac dist-android dev-android test test-tools test-android lint fmt fmt-check hooks
 
 help:
 	@printf '%s\n' \
@@ -12,7 +12,8 @@ help:
 	  '  make dist-mac      构建 macOS .zip 与 .dmg 安装包' \
 	  '  make dev-android   构建并安装 Android Debug APK' \
 	  '  make dist-android  构建并校验 Android Release APK' \
-	  '  make test          运行 Rust workspace 单元测试' \
+	  '  make test          运行 Rust workspace 与工具脚本单元测试' \
+	  '  make test-tools    运行构建与 Git hooks Python 单元测试' \
 	  '  make test-android  运行 Android JVM 单元测试' \
 	  '  make lint          运行 Rust clippy 静态检查（警告视为错误）' \
 	  '  make fmt           格式化全部 Rust 源码' \
@@ -47,8 +48,12 @@ dist-android:
 	bash apps/android/gradlew -p apps/android :app:testDebugUnitTest :app:assembleRelease
 	python3 tools/native/copy_apk.py
 
-test:
+test: test-tools
 	cargo test --locked --workspace
+
+test-tools:
+	python3 -m unittest discover -s shell/git-hooks -p 'test_*.py'
+	python3 -m unittest discover -s tools/native -p 'test_*.py'
 
 test-android:
 	bash apps/android/gradlew -p apps/android :app:testDebugUnitTest
