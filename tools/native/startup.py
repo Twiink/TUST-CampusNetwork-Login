@@ -22,14 +22,31 @@ def stop(process):
             try:child.terminate()
             except psutil.NoSuchProcess:pass
         process.terminate()
-    else:
-        try:os.killpg(process.pid,signal.SIGTERM)
-        except ProcessLookupError:pass
+        try:process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        return
+    try:os.killpg(process.pid,signal.SIGTERM)
+    except ProcessLookupError:pass
     try:process.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        if os.name!='nt':os.killpg(process.pid,signal.SIGKILL)
-        else:process.kill()
+        try:os.killpg(process.pid,signal.SIGKILL)
+        except ProcessLookupError:pass
         process.wait()
+    # 等待同进程组内 UI / 宿主子进程彻底退出，避免上一轮残余进程与下一轮采样争抢资源。
+    deadline=time.monotonic()+2.0
+    while time.monotonic()<deadline:
+        try:os.killpg(process.pid,0)
+        except ProcessLookupError:return
+        time.sleep(.01)
+    try:os.killpg(process.pid,signal.SIGKILL)
+    except ProcessLookupError:pass
+    deadline=time.monotonic()+1.0
+    while time.monotonic()<deadline:
+        try:os.killpg(process.pid,0)
+        except ProcessLookupError:return
+        time.sleep(.01)
 
 
 def main():

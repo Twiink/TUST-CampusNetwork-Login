@@ -133,6 +133,8 @@ async fn run() -> Result<()> {
     let mut last_notice_state = Snapshot::default();
     let mut notice_id = 0;
     let (events, mut changes) = mpsc::channel::<()>(1);
+    let background = args.iter().any(|a| a == "--background");
+    let ui_ready = Arc::new(tokio::sync::Notify::new());
     // 平台事件只是提示，不是事实：系统监听可能漏事件，也可能直接退出。
     // 监听失败时标记 monitor_degraded，并每 15 秒重试；主循环在降级期间
     // 会根据界面是否可见，收紧兜底轮询间隔。
@@ -140,7 +142,15 @@ async fn run() -> Result<()> {
         let platform = platform.clone();
         let events = events.clone();
         let state = state.clone();
+        let wait_ui = !background && cfg!(target_os = "macos");
+        let ui_ready = ui_ready.clone();
         tokio::spawn(async move {
+            if wait_ui {
+                // macOS 的 `platform.watch()` 会拉起第二个 Swift/AppKit 进程（netmate-host）。
+                // 延后到主窗口完成首帧渲染或超时后再启动，避免与 `netmate-ui` 竞争首帧冷启动资源。
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(1500), ui_ready.notified()).await;
+            }
             loop {
                 if platform.watch(events.clone()).await.is_err() {
                     state.send_modify(|s| {
@@ -240,11 +250,8 @@ async fn run() -> Result<()> {
     };
     let tray_task = tray::start(calls.clone(), receiver.clone());
     let mut ui: Option<tokio::process::Child> = None;
-    if !args.iter().any(|a| a == "--background") {
+    if !background {
         ui = Some(integration::open_ui()?);
-    }
-    if let Err(error) = platform.autostart(config.settings.auto_launch) {
-        logs.write("warn", &format!("开机自启配置同步失败：{error}"));
     }
     let mut session = None;
     let portals = Arc::new(netmate_core::auth::PortalPool::default());
@@ -257,6 +264,18 @@ async fn run() -> Result<()> {
     let mut update_at = tokio::time::Instant::now() + Duration::from_secs(30);
     let available = Arc::new(Mutex::new(None::<netmate_core::update::Release>));
     let mut operations = tokio::task::JoinSet::new();
+    {
+        let platform = platform.clone();
+        let auto_launch = config.settings.auto_launch;
+        let logs = logs.clone();
+        operations.spawn(async move {
+            match tokio::task::spawn_blocking(move || platform.autostart(auto_launch)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => logs.write("warn", &format!("开机自启配置同步失败：{error}")),
+                Err(error) => logs.write("warn", &format!("开机自启配置同步失败：{error}")),
+            }
+        });
+    }
     let scan_gate = Arc::new(Semaphore::new(1));
     let update_gate = Arc::new(Semaphore::new(1));
     let journal_gate = Arc::new(Semaphore::new(1));
@@ -379,7 +398,7 @@ async fn run() -> Result<()> {
               }
               let quitting=matches!(call.command,Command::Quit)||(!cfg!(target_os="linux")&&matches!(call.command,Command::UpdateInstall));
               let result:Result<Value>=async{match call.command {
-               Command::UiReady{pid}=>{if std::env::var_os("NETMATE_PERF_READY").is_some(){netmate_core::store::atomic_write(&directory.join("ui-ready"),pid.to_string().as_bytes())?;}Ok(json!(true))},
+               Command::UiReady{pid}=>{if std::env::var_os("NETMATE_PERF_READY").is_some(){netmate_core::store::atomic_write(&directory.join("ui-ready"),pid.to_string().as_bytes())?;}ui_ready.notify_one();Ok(json!(true))},
            Command::Snapshot|Command::Subscribe=>Ok(serde_json::to_value(state.borrow().clone())?),
                Command::Config=>Ok(config.public()),
                Command::SaveConfig(value)=>{

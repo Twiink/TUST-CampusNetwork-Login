@@ -193,9 +193,11 @@ pub(super) fn accounts(state: &Rc<RefCell<Ui>>, content: &gtk::Box, config: &Val
     c.add_css_class("sec");
     let head = row(&c, 10);
     head.add_css_class("panel-head");
-    text(&head, "账号管理", &["panel-title"]);
+    let t = text(&head, "账号管理", &["panel-title"]);
+    t.set_wrap(false);
     spacer(&head);
-    text(&head, "按顺序依次认证", &["secondary", "small"]);
+    let hint = text(&head, "按顺序依次认证", &["secondary", "small"]);
+    hint.set_wrap(false);
     let list = config["accounts"].as_array().cloned().unwrap_or_default();
     if list.is_empty() {
         empty_box(
@@ -208,20 +210,18 @@ pub(super) fn accounts(state: &Rc<RefCell<Ui>>, content: &gtk::Box, config: &Val
     for account in list {
         let id = account["id"].clone();
         let current = config["currentAccountId"] == id;
-        let item = row(&rows, 14);
+        let item = row(&rows, 12);
         item.add_css_class("acct");
-        // A small card face: gold chip for the account in use, greyed out for the others.
-        let mini = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        mini.set_css_classes(&["mini-card", if current { "on" } else { "off" }]);
-        mini.set_size_request(58, 38);
-        mini.set_valign(gtk::Align::Center);
-        let mini_chip = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        mini_chip.add_css_class("mini-chip");
-        mini_chip.set_size_request(14, 10);
-        mini_chip.set_halign(gtk::Align::Start);
-        mini_chip.set_valign(gtk::Align::Start);
-        mini.append(&mini_chip);
-        item.append(&mini);
+        // Monochrome status dot: green for active account, muted for standby.
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.set_css_classes(if current {
+            &["acct-dot", "on"]
+        } else {
+            &["acct-dot"]
+        });
+        dot.set_size_request(10, 10);
+        dot.set_valign(gtk::Align::Center);
+        item.append(&dot);
         let info = column(&item, 2, &[]);
         info.set_hexpand(true);
         info.set_valign(gtk::Align::Center);

@@ -23,41 +23,50 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * 校园一卡通 tokens from apps/native-ui/src/netmate.css and design/netmate-card.html. All drawing uses platform
- * primitives on the software Canvas; only the day/night toggle animates, and only while a transition runs.
+ * Control Dock (主控柱) Leica monochrome tokens matching Linux GTK4, Windows Win32 and macOS AppKit.
+ * All drawing uses platform primitives on the software Canvas; only DayNightToggle animates during a switch.
  */
 internal class NetMateAppearance(var dark: Boolean, private val density: Float) {
-    /** --ground */
-    val background get() = color(if(dark) "#14181c" else "#ecebe6")
-    /** --field: buttons, inputs, dropdowns and the log level segments. */
-    val fieldFill get() = color(if(dark) "#1b2026" else "#f6f5f1")
-    /** --line: hairlines between rows and control borders. */
-    val line get() = color(if(dark) "#2a3138" else "#d6d4cd")
-    /** --ink / --text: section rules and body text. */
-    val text get() = color(if(dark) "#e8e6df" else "#1d2329")
+    /** --ground: main workspace canvas */
+    val background get() = color(if(dark) "#121418" else "#ffffff")
+    /** --dock: persistent top control dock */
+    val dock get() = color(if(dark) "#0b0d10" else "#ecedf0")
+    val dockCard get() = color(if(dark) "#16191f" else "#ffffff")
+    val dockBorder get() = color(if(dark) "#232832" else "#d9dce2")
+    /** --field: inputs, subtle surfaces and segmented controls */
+    val fieldFill get() = color(if(dark) "#181b21" else "#f6f7f9")
+    /** --line: subtle workspace hairlines */
+    val line get() = color(if(dark) "#21252e" else "#e6e8ec")
+    /** --ink / --text */
+    val text get() = color(if(dark) "#f0f2f5" else "#111317")
     val ink get() = text
     /** --text-2 */
-    val secondary get() = color(if(dark) "#9aa1a7" else "#5c636a")
-    val faint get() = color(if(dark) "#3a434c" else "#b5b2aa")
-    val gold get() = color(if(dark) "#d9b85e" else "#c9a24a")
-    val goldText get() = color(if(dark) "#d9b85e" else "#87661c")
-    val success get() = color(if(dark) "#5cc795" else "#2f7d5b")
-    val warning get() = color(if(dark) "#e8a94e" else "#9a5f0c")
-    val danger get() = color(if(dark) "#f07b6e" else "#b8372b")
-    /** --rail: the top bar and the tab bar stay graphite in both themes. */
-    val rail get() = color(if(dark) "#0d1013" else "#1d2329")
-    val rail2 get() = color(if(dark) "#1d2329" else "#2b333b")
-    val railText get() = color("#e8e6df")
-    val railText2 get() = color("#9aa1a7")
-    val faceA get() = color(if(dark) "#323d47" else "#26313b")
-    val faceB get() = color(if(dark) "#232a32" else "#1a2128")
-    val faceText get() = color("#f1efe8")
-    val faceText2 get() = color("#a9afb5")
-    val deck1 get() = color(if(dark) "#262c33" else "#cfcdc6")
-    val deck2 get() = color(if(dark) "#1f252b" else "#dddbd5")
-    /** --primary: ink by day, gold by night. */
-    val primary get() = color(if(dark) "#d9b85e" else "#1d2329")
-    val onPrimary get() = if(dark) color("#1a1606") else Color.WHITE
+    val secondary get() = color(if(dark) "#959ca9" else "#5a606d")
+    val faint get() = color(if(dark) "#5e6573" else "#8d94a2")
+    /** Monochrome emphasis aliases */
+    val gold get() = text
+    val goldText get() = text
+    val success get() = color(if(dark) "#34d399" else "#0f9d58")
+    val successSoft get() = alpha(success, if(dark) 0x24 else 0x1c)
+    val warning get() = color(if(dark) "#fbbf24" else "#d97706")
+    val warningSoft get() = alpha(warning, if(dark) 0x24 else 0x1f)
+    val danger get() = color(if(dark) "#f87171" else "#d92d20")
+    val dangerSoft get() = alpha(danger, if(dark) 0x24 else 0x1a)
+    val breakerOn get() = color(if(dark) "#232833" else "#15181d")
+    val breakerOff get() = color(if(dark) "#171a20" else "#dce0e7")
+    val rail get() = dock
+    val rail2 get() = dockCard
+    val railText get() = text
+    val railText2 get() = secondary
+    val faceA get() = color(if(dark) "#16191f" else "#15181d")
+    val faceB get() = color(if(dark) "#121418" else "#15181d")
+    val faceText get() = color("#ffffff")
+    val faceText2 get() = color("#a3aab8")
+    val deck1 get() = dock
+    val deck2 get() = fieldFill
+    /** --primary: solid monochrome ink button */
+    val primary get() = color(if(dark) "#f0f2f5" else "#14161a")
+    val onPrimary get() = if(dark) color("#111317") else Color.WHITE
     fun dp(value: Int) = (value*density+.5f).toInt()
     fun px(value: Float) = (value*density+.5f).toInt()
     fun alpha(value: Int, alpha: Int) = (value and 0x00ffffff) or (alpha shl 24)
@@ -67,57 +76,61 @@ internal class NetMateAppearance(var dark: Boolean, private val density: Float) 
     }
     /** The mask keeps the ripple visible on transparent buttons. */
     fun pressable(shape: Drawable, radius: Float = 8f, ripple: Int = alpha(text, 0x1f)): Drawable = RippleDrawable(ColorStateList.valueOf(ripple), shape, rounded(radius, Color.WHITE))
-    /** entry: field fill and a line border; focus turns the border gold. */
-    fun input(radius: Float = 8f): Drawable = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_focused), rounded(radius, fieldFill, gold))
-        addState(intArrayOf(), rounded(radius, fieldFill, line))
+    /** entry: field fill and dockBorder; focus turns the border ink. */
+    fun input(radius: Float = 7f): Drawable = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_focused), rounded(radius, fieldFill, ink))
+        addState(intArrayOf(), rounded(radius, fieldFill, dockBorder))
     }
-    /** Hairline under a row. */
     fun bottomLine(): Drawable = edge(Gravity.BOTTOM, line, 1f)
     fun topLine(): Drawable = edge(Gravity.TOP, line, 1f)
     fun startLine(): Drawable = LayerDrawable(arrayOf<Drawable>(ColorDrawable(line))).apply { setLayerGravity(0, Gravity.START or Gravity.FILL_VERTICAL); setLayerWidth(0, dp(1)) }
-    /** .panel-head: 1.5dp ink rule under a section title. */
-    fun rule(): Drawable = edge(Gravity.BOTTOM, ink, 1.5f)
-    /** .metrics and the log list: 1.5dp ink rule on top. */
-    fun inkTop(): Drawable = edge(Gravity.TOP, ink, 1.5f)
+    /** Subtle 1dp monochrome section header divider. */
+    fun rule(): Drawable = edge(Gravity.BOTTOM, line, 1f)
+    fun inkTop(): Drawable = edge(Gravity.TOP, line, 1f)
     private fun edge(side: Int, color: Int, width: Float): Drawable = LayerDrawable(arrayOf<Drawable>(ColorDrawable(color))).apply { setLayerGravity(0, side or Gravity.FILL_HORIZONTAL); setLayerHeight(0, px(width).coerceAtLeast(1)) }
-    /** Dropdown face: input look with a chevron; open = gold border and the chevron turned up. */
     fun dropdown(expanded: Boolean): Drawable {
-        val face = rounded(8f, fieldFill, if(expanded) gold else line)
-        val arrow = NetMateIcon("chevron", if(expanded) goldText else secondary, dp(16), if(expanded) 180f else 0f)
+        val face = rounded(7f, fieldFill, if(expanded) ink else dockBorder)
+        val arrow = NetMateIcon("chevron", if(expanded) ink else secondary, dp(16), if(expanded) 180f else 0f)
         return LayerDrawable(arrayOf<Drawable>(pressable(face), arrow)).apply {
             setLayerGravity(1, Gravity.END or Gravity.CENTER_VERTICAL); setLayerInsetEnd(1, dp(10)); setLayerSize(1, dp(16), dp(16))
         }
     }
-    /** Dropdown popup: field, radius 10, line border, 5dp inner padding. */
-    fun popup(): Drawable = rounded(10f, fieldFill, line).apply { setPadding(dp(5), dp(5), dp(5), dp(5)) }
+    fun popup(): Drawable = rounded(9f, dockCard, dockBorder).apply { setPadding(dp(5), dp(5), dp(5), dp(5)) }
     fun background(): Drawable = ColorDrawable(background)
-    fun topBar(): Drawable = ColorDrawable(rail)
-    /** Tab bar: rail with a white 8% hairline on top, as the rail separators. */
-    fun tabBar(): Drawable = LayerDrawable(arrayOf<Drawable>(ColorDrawable(rail), ColorDrawable(0x14ffffff))).apply { setLayerGravity(1, Gravity.TOP or Gravity.FILL_HORIZONTAL); setLayerHeight(1, dp(1)) }
-    /** Selected tab: rail-2 block, radius 8. */
-    fun tab(active: Boolean): Drawable = pressable(rounded(8f, if(active) rail2 else Color.TRANSPARENT), 8f, 0x1fffffff)
+    /** Persistent top Control Dock background with a 1dp bottom dockBorder separator. */
+    fun topBar(): Drawable = LayerDrawable(arrayOf<Drawable>(ColorDrawable(dock), ColorDrawable(dockBorder))).apply {
+        setLayerGravity(1, Gravity.BOTTOM or Gravity.FILL_HORIZONTAL); setLayerHeight(1, dp(1))
+    }
+    /** Clean bottom tab bar on ground with a 1dp top hairline. */
+    fun tabBar(): Drawable = LayerDrawable(arrayOf<Drawable>(ColorDrawable(background), ColorDrawable(line))).apply {
+        setLayerGravity(1, Gravity.TOP or Gravity.FILL_HORIZONTAL); setLayerHeight(1, dp(1))
+    }
+    /** Selected tab: clean 2dp top/bottom monochrome ink bar (matches desktop underline tabs). */
+    fun tab(active: Boolean): Drawable = if (active) {
+        val bar = LayerDrawable(arrayOf<Drawable>(ColorDrawable(Color.TRANSPARENT), ColorDrawable(ink))).apply {
+            setLayerGravity(1, Gravity.BOTTOM or Gravity.FILL_HORIZONTAL)
+            setLayerHeight(1, dp(2))
+            setLayerInsetStart(1, dp(22))
+            setLayerInsetEnd(1, dp(22))
+        }
+        pressable(bar, 8f)
+    } else pressable(ColorDrawable(Color.TRANSPARENT), 8f)
     fun brand(): Drawable = BrandCard(density)
-    /** .id-card face; [void] is the dashed outline. Radii are in pixels, since the deck scales them with the card. */
     fun face(void: Boolean, radius: Float): Drawable = CardFace(void, faceA, faceB, faint, radius, density)
     fun stripe(fraction: Float, radius: Float): Drawable = Stripe(fraction, radius)
     fun back(level: Int, radius: Float): Drawable = GradientDrawable().apply { cornerRadius = radius; setColor(if(level == 1) deck1 else deck2); setStroke(dp(1).coerceAtLeast(1), line) }
-    /** Gold chip; a void card shows it as a flat line-coloured block. [unit] is pixels per CSS px. */
     fun chip(void: Boolean, unit: Float): Drawable = CardChip(if(void) line else null, unit)
-    fun lamp(tone: String): Drawable = Lamp(tone)
-    fun miniCard(on: Boolean): Drawable = MiniCard(on, faceA, faceB, line, faint, density)
-    /** .note: outline only; gold and bad variants colour the border. */
-    fun note(kind: String): Drawable = rounded(5f, Color.TRANSPARENT, when(kind) { "gold" -> gold; "bad" -> danger; else -> line })
-    fun noteColor(kind: String) = when(kind) { "gold" -> goldText; "bad" -> danger; else -> secondary }
-    /** .badge: outline tag; the campus-auth tag is gold. */
-    fun badge(auth: Boolean): Drawable = rounded(4f, Color.TRANSPARENT, if(auth) gold else line)
-    /** .seg: field with a line border around the level buttons. */
+    fun lamp(tone: String): Drawable = Lamp(tone, success, warning, danger, faint)
+    fun miniCard(on: Boolean): Drawable = MiniCard(on, success, successSoft, dockBorder, density)
+    fun breakerSwitch(on: Boolean, busy: Boolean, tone: String, thumbLabel: String, ghostLabel: String): Drawable =
+        BreakerSwitchDrawable(on, busy, tone, thumbLabel, ghostLabel, this, density)
+    fun note(kind: String): Drawable = rounded(5f, when(kind) { "gold" -> fieldFill; "bad" -> dangerSoft; else -> fieldFill }, when(kind) { "gold" -> dockBorder; "bad" -> danger; else -> line })
+    fun noteColor(kind: String) = when(kind) { "gold" -> text; "bad" -> danger; else -> secondary }
+    fun badge(auth: Boolean): Drawable = rounded(5f, fieldFill, if(auth) dockBorder else null)
     fun seg(): Drawable = rounded(8f, fieldFill, line).apply { setPadding(dp(3), dp(3), dp(3), dp(3)) }
-    /** A level segment: ink fill when checked. */
-    fun segment(on: Boolean): Drawable = pressable(rounded(5f, if(on) ink else Color.TRANSPARENT), 5f)
+    fun segment(on: Boolean): Drawable = pressable(rounded(5f, if(on) primary else Color.TRANSPARENT), 5f)
     fun icon(kind: String, tint: Int, size: Int = 18) = NetMateIcon(kind, tint, dp(size))
-    /** Tab icon: gold when selected, rail-text-2 otherwise. */
-    fun tabIcon(kind: String, active: Boolean) = NetMateIcon(kind, if(active) gold else railText2, dp(22))
+    fun tabIcon(kind: String, active: Boolean) = NetMateIcon(kind, if(active) text else faint, dp(20))
     private fun color(value: String) = Color.parseColor(value)
 }
 
@@ -185,41 +198,89 @@ internal class CardChip(private val flat: Int?, private val unit: Float) : Drawa
     @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-/** .lamp: a 12px dot inside a 5px ring at 20% (warn and bad 22%); the bounds hold the whole 22px ring. */
-internal class Lamp(tone: String) : Drawable() {
-    private val core = when(tone) { "ok" -> 0xff5cc795.toInt(); "warn" -> 0xffe8a94e.toInt(); "bad" -> 0xfff07b6e.toInt(); else -> 0xff9aa1a7.toInt() }
-    private val ring = (core and 0x00ffffff) or ((if(tone == "warn" || tone == "bad") 56 else 51) shl 24)
+/** Status LED dot with soft halo ring. */
+internal class Lamp(tone: String, ok: Int, warn: Int, bad: Int, idle: Int) : Drawable() {
+    private val core = when(tone) { "ok" -> ok; "warn" -> warn; "bad" -> bad; else -> idle }
+    private val ring = (core and 0x00ffffff) or (0x24 shl 24)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     override fun draw(canvas: Canvas) {
-        val r = bounds.width()/2f; val cx = bounds.exactCenterX(); val cy = bounds.exactCenterY()
+        val r = minOf(bounds.width(), bounds.height())/2f; val cx = bounds.exactCenterX(); val cy = bounds.exactCenterY()
         paint.color = ring; canvas.drawCircle(cx, cy, r, paint)
-        paint.color = core; canvas.drawCircle(cx, cy, r*6f/11f, paint)
+        paint.color = core; canvas.drawCircle(cx, cy, r*0.52f, paint)
     }
     override fun setAlpha(alpha: Int) { paint.alpha = alpha }
     override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
     @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-/** .mini-card: 58×38, radius 6, face gradient with a gold 14×10 chip at (7, 9); off = line fill with a faint chip. */
-internal class MiniCard(private val on: Boolean, private val a: Int, private val b: Int, private val off: Int, private val offChip: Int, private val density: Float) : Drawable() {
-    private val face = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val chip = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rect = RectF()
-    override fun onBoundsChange(bounds: Rect) {
-        rect.set(bounds); val d = density
+/** Monochrome/green status dot for account rows in Settings (replaces legacy mini bank card). */
+internal class MiniCard(private val on: Boolean, private val ok: Int, private val okSoft: Int, private val off: Int, private val density: Float) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun draw(canvas: Canvas) {
+        val cx = bounds.exactCenterX(); val cy = bounds.exactCenterY()
         if(on) {
-            face.shader = angled(rect.left, rect.top, rect.width(), rect.height(), 135f, intArrayOf(a, b))
-            chip.shader = angled(rect.left + 7*d, rect.top + 9*d, 14*d, 10*d, 135f, CHIP_GOLD)
-        } else { face.shader = null; face.color = off; chip.shader = null; chip.color = offChip }
+            paint.color = okSoft; canvas.drawCircle(cx, cy, 9*density, paint)
+            paint.color = ok; canvas.drawCircle(cx, cy, 5*density, paint)
+        } else {
+            paint.color = off; canvas.drawCircle(cx, cy, 5*density, paint)
+        }
     }
+    override fun getIntrinsicWidth() = (20*density+.5f).toInt(); override fun getIntrinsicHeight() = (20*density+.5f).toInt()
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
+    @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+/** Physical horizontal slide-breaker switch inside Android's persistent Top Control Dock. */
+internal class BreakerSwitchDrawable(
+    private val on: Boolean,
+    private val busy: Boolean,
+    private val tone: String,
+    private val thumbLabel: String,
+    private val ghostLabel: String,
+    private val app: NetMateAppearance,
+    private val density: Float
+) : Drawable() {
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = density }
+    private val thumbText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 13f * density; typeface = app.weight(700); color = 0xff111317.toInt()
+    }
+    private val ghostText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 12f * density; typeface = app.weight(600); textAlign = Paint.Align.CENTER
+    }
+    private val rect = RectF()
+    private val thumb = RectF()
     override fun draw(canvas: Canvas) {
         val d = density
-        canvas.drawRoundRect(rect, 6*d, 6*d, face)
-        canvas.drawRoundRect(rect.left + 7*d, rect.top + 9*d, rect.left + 21*d, rect.top + 19*d, 2*d, 2*d, chip)
+        rect.set(bounds.left + d/2, bounds.top + d/2, bounds.right - d/2, bounds.bottom - d/2)
+        val trackRadius = 10f * d
+        fill.color = if (on) app.breakerOn else if (busy) app.warningSoft else app.breakerOff
+        stroke.color = if (on) app.breakerOn else if (busy) app.warning else app.dockBorder
+        canvas.drawRoundRect(rect, trackRadius, trackRadius, fill)
+        canvas.drawRoundRect(rect, trackRadius, trackRadius, stroke)
+        val pad = 4f * d
+        val thumbW = (bounds.width() - pad * 2) * 0.48f
+        if (on) thumb.set(bounds.right - pad - thumbW, bounds.top + pad, bounds.right - pad, bounds.bottom - pad)
+        else thumb.set(bounds.left + pad, bounds.top + pad, bounds.left + pad + thumbW, bounds.bottom - pad)
+        fill.color = Color.WHITE
+        canvas.drawRoundRect(thumb, 7.5f * d, 7.5f * d, fill)
+        val dotColor = when (tone) { "ok" -> app.success; "warn" -> app.warning; "bad" -> app.danger; else -> app.faint }
+        val dotR = 3.5f * d
+        val textW = thumbText.measureText(thumbLabel)
+        val contentW = dotR * 2 + 6f * d + textW
+        val startX = thumb.centerX() - contentW / 2f
+        fill.color = dotColor
+        canvas.drawCircle(startX + dotR, thumb.centerY(), dotR, fill)
+        val tBase = thumb.centerY() - (thumbText.descent() + thumbText.ascent()) / 2f
+        canvas.drawText(thumbLabel, startX + dotR * 2 + 6f * d, tBase, thumbText)
+        ghostText.color = if (on) 0xb8ffffff.toInt() else app.secondary
+        val ghostCx = if (on) (bounds.left + thumb.left) / 2f else (thumb.right + bounds.right) / 2f
+        val gBase = rect.centerY() - (ghostText.descent() + ghostText.ascent()) / 2f
+        canvas.drawText(ghostLabel, ghostCx, gBase, ghostText)
     }
-    override fun getIntrinsicWidth() = (58*density+.5f).toInt(); override fun getIntrinsicHeight() = (38*density+.5f).toInt()
-    override fun setAlpha(alpha: Int) { face.alpha = alpha }
-    override fun setColorFilter(filter: ColorFilter?) { face.colorFilter = filter }
+    override fun setAlpha(alpha: Int) { fill.alpha = alpha }
+    override fun setColorFilter(filter: ColorFilter?) { fill.colorFilter = filter }
     @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 

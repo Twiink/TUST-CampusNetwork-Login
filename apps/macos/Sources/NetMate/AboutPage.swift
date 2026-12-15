@@ -10,31 +10,12 @@ extension App {
 
     func aboutPage(_ content: NSStackView) {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.0"
-        let hero = hstack(36, in: content, fill: true)
-        let card = NetMateCardFace(void: false)
-        card.translatesAutoresizingMaskIntoConstraints = false
-        hero.addArrangedSubview(card)
-        NSLayoutConstraint.activate([card.widthAnchor.constraint(equalToConstant: 320), card.heightAnchor.constraint(equalToConstant: 200)])
-        let face = card.content
-        let top = hstack(12, in: face, fill: true)
-        label("NETMATE", in: top, size: 11.5, color: NetMateColors.faceText2, tracking: 0.12)
-        spacer(in: top)
-        label("v\(version)", in: top, size: 11.5, color: NetMateColors.faceText2, mono: true)
-        face.setCustomSpacing(18, after: top)
-        let chip = NetMateChip(frame: .zero)
-        face.addArrangedSubview(chip)
-        face.setCustomSpacing(14, after: chip)
-        label("NetMate", in: face, size: 30, weight: .bold, color: NetMateColors.faceText, tracking: 0.01)
-        let gap = NSView(); gap.translatesAutoresizingMaskIntoConstraints = false
-        gap.setContentHuggingPriority(.init(1), for: .vertical)
-        gap.setContentCompressionResistancePriority(.init(1), for: .vertical)
-        face.addArrangedSubview(gap)
-        label("TUST CAMPUS NETWORK", in: face, size: 14, color: NetMateColors.faceText, tracking: 0.2, mono: true)
-        let names = vstack(8, in: hero, fill: false)
-        names.setContentHuggingPriority(.init(1), for: .horizontal)
-        tag("NetMate", in: names, size: 30, weight: .bold, color: NetMateColors.heading)
-        tag("智能 WiFi 管理工具", in: names, size: 14, color: NetMateColors.secondary)
-        badge("版本 \(version)", NetMateColors.goldText, border: NetMateColors.gold, in: names)
+        let hero = box(.vertical, in: content, padding: insets(18, 20), spacing: 4, fill: NetMateColors.field, stroke: NetMateColors.line, radius: 12)
+        let titleRow = hstack(10, in: hero.content)
+        tag("NetMate", in: titleRow, size: 22, weight: .bold, color: NetMateColors.heading)
+        let ver = badge("v\(version)", NetMateColors.text, border: NetMateColors.dockBorder, in: titleRow)
+        ver.fill = NetMateColors.ground
+        tag("天津科技大学校园网自动认证与跨平台 WiFi 守护工具", in: hero.content, size: 12.5, color: NetMateColors.secondary)
         // Two equal columns: 核心功能 | 更新检查 and 项目信息.
         let columns = hstack(32, in: content, fill: true)
         columns.distribution = .fillEqually; columns.alignment = .top

@@ -67,6 +67,10 @@ class MainActivity : Activity() {
     internal val initialPreDrawTimeout=Runnable{if(awaitingInitialConfig){releaseInitialPreDraw();content.invalidate()}}
     internal lateinit var content: FrameLayout
     internal lateinit var feedback: TextView
+    internal lateinit var dockBreakerHost: FrameLayout
+    internal lateinit var dockLed: View
+    internal var dockSignature = ""
+    internal var dockTone = "idle"
     internal var activeDialog: Dialog? = null
     internal val dialogs=mutableSetOf<Dialog>()
     internal fun track(dialog:Dialog){dialogs.add(dialog);dialog.setOnDismissListener{dialogs.remove(dialog)}}
@@ -153,6 +157,7 @@ class MainActivity : Activity() {
     override fun onCreate(state:Bundle?){
         setTheme(if(darkMode)R.style.NetMateDark else R.style.NetMateLight);super.onCreate(state);page=state?.getString("page") ?: "运行状态";setContentView(R.layout.activity_main)
         content=findViewById(R.id.content);feedback=findViewById(R.id.feedback)
+        dockBreakerHost=findViewById(R.id.dock_breaker_host);dockLed=findViewById(R.id.dock_led)
         feedback.visibility=View.GONE
         feedback.doAfterTextChanged{feedback.visibility=if(it.isNullOrEmpty())View.GONE else View.VISIBLE}
         val root=findViewById<View>(R.id.root)
@@ -165,10 +170,10 @@ class MainActivity : Activity() {
         }
         applyAppearance()
         root.setOnApplyWindowInsetsListener{view,insets->val bars=insets.getInsets(WindowInsets.Type.systemBars());val keyboard=insets.getInsets(WindowInsets.Type.ime());view.setPadding(0,0,0,maxOf(0,keyboard.bottom-bars.bottom))
-            // The graphite top bar runs under the status bar, as the rail does on the desktop.
-            findViewById<View>(R.id.top_bar).setPadding(dp(18),bars.top+dp(14),dp(14),dp(10))
-            findViewById<LinearLayout>(R.id.navigation).setPadding(dp(8),dp(6),dp(8),bars.bottom+dp(14));insets}
+            findViewById<View>(R.id.top_bar).setPadding(dp(16),bars.top+dp(12),dp(14),dp(8))
+            findViewById<LinearLayout>(R.id.navigation).setPadding(dp(8),dp(4),dp(8),bars.bottom+dp(12));insets}
         navigation()
+        updateDock()
     }
     override fun onSaveInstanceState(state:Bundle){state.putString("page",page);super.onSaveInstanceState(state)}
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults);if(visible&&page=="设置")rerender()}
@@ -182,9 +187,9 @@ class MainActivity : Activity() {
         for((key,title)in listOf("运行状态" to "运行状态","设置" to "配置设置","日志" to "运行日志")){
             val active=page==key
             nav.addView(Button(this).apply{
-                text=title;textSize=12f;isAllCaps=false;stateListAnimator=null;minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=dp(56);gravity=Gravity.CENTER
-                setPadding(0,dp(6),0,dp(6));compoundDrawablePadding=dp(4);isSelected=active;contentDescription=title
-                themed{background=appearance.tab(active);setTextColor(if(active)Color.WHITE else appearance.railText2);typeface=appearance.weight(if(active)600 else 500);setCompoundDrawablesWithIntrinsicBounds(null,appearance.tabIcon(title,active),null,null)}
+                text=title;textSize=11.5f;isAllCaps=false;stateListAnimator=null;minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=dp(52);gravity=Gravity.CENTER
+                setPadding(0,dp(5),0,dp(7));compoundDrawablePadding=dp(3);isSelected=active;contentDescription=title
+                themed{background=appearance.tab(active);setTextColor(if(active)appearance.text else appearance.faint);typeface=appearance.weight(if(active)700 else 500);setCompoundDrawablesWithIntrinsicBounds(null,appearance.tabIcon(title,active),null,null)}
                 setOnClickListener{page=key;render()}
             },LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(4);marginEnd=dp(4)})
         }
@@ -286,7 +291,7 @@ class MainActivity : Activity() {
         visible=false;generation++;foregroundStarted=false;handler.removeCallbacksAndMessages(null);asyncHandler.removeCallbacksAndMessages(null)
         runCatching{remote?.unsubscribe(events)};if(bound)unbindService(connection);bound=false;remote=null
         clearPage();saving=false;inFlight=null;pending.clear();pendingRefresh=false;debounces.clear();scanning=false;updateBusy=false
-        logAdapter?.items=emptyList();logAdapter=null;config=JSONObject();status=JSONObject();content.removeAllViews();super.onStop()
+        logAdapter?.items=emptyList();logAdapter=null;config=JSONObject();status=JSONObject();dockSignature="";content.removeAllViews();super.onStop()
     }
     internal fun call(op:String,args:JSONObject=JSONObject(),silent:Boolean=false,urgent:Boolean=false,failed:(String)->Unit={},done:(Any)->Unit={}){
         val service=remote ?: return
@@ -318,24 +323,15 @@ class MainActivity : Activity() {
     internal fun <T:View> T.themed(paint:T.()->Unit):T{val previous=getTag(R.id.painter) as? Runnable;setTag(R.id.painter,Runnable{previous?.run();paint()});paint();return this}
     internal fun repaint(view:View){(view.getTag(R.id.painter) as? Runnable)?.run();if(view is ViewGroup)for(i in 0 until view.childCount)repaint(view.getChildAt(i))}
     internal fun applyAppearance(animate:Boolean=false){
-        // The window draws the page ground; a root background of the same colour would make the
-        // software renderer fill the whole screen twice per frame.
         val root=findViewById<View>(R.id.root);root.background=null;window.setBackgroundDrawable(appearance.background())
-        // Both bars are graphite rails in either theme, so the status and navigation bar icons stay light.
         val flags=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        window.insetsController?.setSystemBarsAppearance(0,flags)
-        findViewById<View>(R.id.top_bar).background=appearance.topBar()
-        // .brand: the small gold-chip card, the name and 天津科技大学校园网 under it.
+        window.insetsController?.setSystemBarsAppearance(if(darkMode) 0 else flags,flags)
+        findViewById<View>(R.id.top_dock).background=appearance.topBar()
+        dockLed.background=appearance.lamp(dockTone)
         findViewById<TextView>(R.id.brand).apply{
-            val name="NetMate";val sub="天津科技大学校园网"
-            text=android.text.SpannableStringBuilder("$name\n$sub").apply{
-                val flags=android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                setSpan(android.text.style.RelativeSizeSpan(11.5f/18f),name.length+1,length,flags)
-                setSpan(android.text.style.ForegroundColorSpan(appearance.railText2),name.length+1,length,flags)
-                setSpan(android.text.style.TypefaceSpan(appearance.weight(400)),name.length+1,length,flags)
-            }
-            setTextColor(appearance.railText);typeface=appearance.weight(700);setLineSpacing(0f,1.05f)
-            setCompoundDrawablesRelativeWithIntrinsicBounds(appearance.brand(),null,null,null)
+            text="NetMate"
+            setTextColor(appearance.text);typeface=appearance.weight(800)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(null,null,null,null)
         }
         val toggle=findViewById<DayNightToggle>(R.id.appearance_toggle)
         toggle.setNight(darkMode,animate);toggle.contentDescription=if(darkMode)"切换至白天模式"else"切换至黑夜模式"
@@ -359,8 +355,8 @@ class MainActivity : Activity() {
         return box
     }
     internal fun sectionHead(box:LinearLayout,title:String):LinearLayout{
-        val head=box.box(false).apply{minimumHeight=dp(34);setPadding(0,0,0,dp(6));gravity=Gravity.BOTTOM;themed{background=appearance.rule()}}
-        head.text(title,13f,600).apply{letterSpacing=.06f;layoutParams=LinearLayout.LayoutParams(0,-2,1f)}
+        val head=box.box(false).apply{minimumHeight=dp(30);setPadding(0,0,0,dp(8));gravity=Gravity.BOTTOM;themed{background=appearance.rule()}}
+        head.text(title,12f,700){appearance.secondary}.apply{letterSpacing=.03f;layoutParams=LinearLayout.LayoutParams(0,-2,1f)}
         return head
     }
     /** The section header row of [box], for adding trailing views. */
@@ -405,10 +401,10 @@ class MainActivity : Activity() {
         }
         addView(field,params ?: margins(bottom=16));return field
     }
-    /** switch: line track, ok-green when on; the thumb is white. */
+    /** switch: monochrome ink when checked, dockBorder when unchecked. */
     internal fun Switch.tint(){themed{
-        thumbTintList=ColorStateList.valueOf(Color.WHITE)
-        trackTintList=ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf()),intArrayOf(appearance.success,appearance.line))
+        thumbTintList=ColorStateList.valueOf(appearance.background)
+        trackTintList=ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf()),intArrayOf(appearance.ink,appearance.dockBorder))
     }}
     /** .set row: label 14/500, optional 12.5sp description, switch on the right, hairline below. */
     internal fun LinearLayout.switchRow(label:String,description:String?,value:Boolean,last:Boolean=false,changed:(Boolean)->Unit):Switch{
@@ -472,7 +468,8 @@ class MainActivity : Activity() {
     internal fun render(){
         if(!visible)return
         if(page !in listOf("运行状态","设置","日志"))page="设置"
-        navigation();findViewById<TextView>(R.id.page_title).text=when(page){"日志"->"运行日志";"设置"->"配置设置";else->page}
+        navigation();updateDock()
+        findViewById<TextView>(R.id.page_title).text=when(page){"日志"->"运行日志";"设置"->"配置设置";else->"网络状态"}
         when(page){"运行状态"->home();"日志"->logs();else->settings()}
     }
     /** Rebuilds the current page without losing the scroll position. */

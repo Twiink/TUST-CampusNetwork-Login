@@ -1,40 +1,46 @@
-//! GDI surfaces for the campus-card theme (`design/netmate-card.html`, `netmate.css` and
-//! `linux.rs`) without a browser or a GPU renderer. Colors come from the theme tokens;
-//! translucent fills are blended over the color behind them.
+#![allow(dead_code)]
+//! GDI surfaces for the Control Dock (主控柱) theme without a browser or a GPU renderer.
+//! Colors come from the Leica monochrome palette; translucent fills blend over the color behind them.
 use super::*;
 use std::time::Instant;
 use windows::Win32::{Graphics::Dwm::*, System::Registry::*};
 
-/// Theme tokens from `netmate.css` (`.netmate` and `.netmate.dark`).
+/// Theme tokens for Control Dock (`.netmate` and `.netmate.dark`).
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub ground: COLORREF,
-    /// Inputs, buttons and the segmented level filter.
+    /// Inputs, secondary surfaces, and segmented log filter.
     pub field: COLORREF,
-    /// Hairlines and outlines.
+    /// Subtle workspace hairlines.
     pub line: COLORREF,
-    /// Body text, also the ink of section rules.
+    /// Primary body text and monochrome ink.
     pub text: COLORREF,
     pub text2: COLORREF,
     pub faint: COLORREF,
+    /// Monochrome emphasis & focus border.
     pub gold: COLORREF,
     pub gold_text: COLORREF,
-    /// `--gold-soft` over the ground: focus and selection rings.
+    /// Soft focus/selection ring over ground.
     pub gold_soft: COLORREF,
     pub ok: COLORREF,
     pub warn: COLORREF,
     pub bad: COLORREF,
+    /// Left persistent Control Dock background.
     pub rail: COLORREF,
-    /// The checked navigation item.
+    /// Active dock surface / hover fill.
     pub rail2: COLORREF,
     pub rail_text: COLORREF,
     pub rail_text2: COLORREF,
-    /// The card face gradient (135°) and the text on it.
+    /// Dock card fill & border.
+    pub dock_card: COLORREF,
+    pub dock_border: COLORREF,
+    /// Physical horizontal slide-breaker track colors.
+    pub breaker_on: COLORREF,
+    pub breaker_off: COLORREF,
     pub face_a: COLORREF,
     pub face_b: COLORREF,
     pub face_text: COLORREF,
     pub face_text2: COLORREF,
-    /// Cards stacked behind the face.
     pub deck1: COLORREF,
     pub deck2: COLORREF,
     pub primary: COLORREF,
@@ -60,59 +66,67 @@ pub fn blend(fg: COLORREF, bg: COLORREF, t: f64) -> COLORREF {
 impl Palette {
     pub fn new(dark: bool) -> Self {
         if dark {
-            let ground = rgb(0x14181c);
+            let ground = rgb(0x121418);
             Self {
                 ground,
-                field: rgb(0x1b2026),
-                line: rgb(0x2a3138),
-                text: rgb(0xe8e6df),
-                text2: rgb(0x9aa1a7),
-                faint: rgb(0x3a434c),
-                gold: rgb(0xd9b85e),
-                gold_text: rgb(0xd9b85e),
-                gold_soft: mix(0xd9b85e, ground, 16),
-                ok: rgb(0x5cc795),
-                warn: rgb(0xe8a94e),
-                bad: rgb(0xf07b6e),
-                rail: rgb(0x0d1013),
-                rail2: rgb(0x1d2329),
-                rail_text: rgb(0xe8e6df),
-                rail_text2: rgb(0x9aa1a7),
-                face_a: rgb(0x323d47),
-                face_b: rgb(0x232a32),
-                face_text: rgb(0xf1efe8),
-                face_text2: rgb(0xa9afb5),
-                deck1: rgb(0x262c33),
-                deck2: rgb(0x1f252b),
-                primary: rgb(0xd9b85e),
-                on_primary: rgb(0x1a1606),
+                field: rgb(0x181b21),
+                line: rgb(0x21252e),
+                text: rgb(0xf0f2f5),
+                text2: rgb(0x959ca9),
+                faint: rgb(0x5e6573),
+                gold: rgb(0xf0f2f5),
+                gold_text: rgb(0xf0f2f5),
+                gold_soft: mix(0xf0f2f5, ground, 16),
+                ok: rgb(0x34d399),
+                warn: rgb(0xfbbf24),
+                bad: rgb(0xf87171),
+                rail: rgb(0x0b0d10),
+                rail2: rgb(0x16191f),
+                rail_text: rgb(0xf0f2f5),
+                rail_text2: rgb(0x959ca9),
+                dock_card: rgb(0x16191f),
+                dock_border: rgb(0x232832),
+                breaker_on: rgb(0x232833),
+                breaker_off: rgb(0x171a20),
+                face_a: rgb(0x16191f),
+                face_b: rgb(0x121418),
+                face_text: rgb(0xf0f2f5),
+                face_text2: rgb(0x959ca9),
+                deck1: rgb(0x181b21),
+                deck2: rgb(0x121418),
+                primary: rgb(0xf0f2f5),
+                on_primary: rgb(0x111317),
             }
         } else {
-            let ground = rgb(0xecebe6);
+            let ground = rgb(0xffffff);
             Self {
                 ground,
-                field: rgb(0xf6f5f1),
-                line: rgb(0xd6d4cd),
-                text: rgb(0x1d2329),
-                text2: rgb(0x5c636a),
-                faint: rgb(0xb5b2aa),
-                gold: rgb(0xc9a24a),
-                gold_text: rgb(0x87661c),
-                gold_soft: mix(0xc9a24a, ground, 18),
-                ok: rgb(0x2f7d5b),
-                warn: rgb(0x9a5f0c),
-                bad: rgb(0xb8372b),
-                rail: rgb(0x1d2329),
-                rail2: rgb(0x2b333b),
-                rail_text: rgb(0xe8e6df),
-                rail_text2: rgb(0x9aa1a7),
-                face_a: rgb(0x26313b),
-                face_b: rgb(0x1a2128),
-                face_text: rgb(0xf1efe8),
-                face_text2: rgb(0xa9afb5),
-                deck1: rgb(0xcfcdc6),
-                deck2: rgb(0xdddbd5),
-                primary: rgb(0x1d2329),
+                field: rgb(0xf6f7f9),
+                line: rgb(0xe6e8ec),
+                text: rgb(0x111317),
+                text2: rgb(0x5a606d),
+                faint: rgb(0x8d94a2),
+                gold: rgb(0x111317),
+                gold_text: rgb(0x111317),
+                gold_soft: mix(0x111317, ground, 12),
+                ok: rgb(0x0f9d58),
+                warn: rgb(0xd97706),
+                bad: rgb(0xd92d20),
+                rail: rgb(0xecedf0),
+                rail2: rgb(0xffffff),
+                rail_text: rgb(0x111317),
+                rail_text2: rgb(0x5a606d),
+                dock_card: rgb(0xffffff),
+                dock_border: rgb(0xd9dce2),
+                breaker_on: rgb(0x15181d),
+                breaker_off: rgb(0xdce0e7),
+                face_a: rgb(0x15181d),
+                face_b: rgb(0x15181d),
+                face_text: rgb(0xffffff),
+                face_text2: rgb(0xa3aab8),
+                deck1: rgb(0xecedf0),
+                deck2: rgb(0xf6f7f9),
+                primary: rgb(0x14161a),
                 on_primary: rgb(0xffffff),
             }
         }
@@ -255,8 +269,12 @@ pub enum Shape {
     Brand,
     /// The card's gold chip (46×34); `true` is the grey chip of the empty dashed card.
     Chip(bool),
-    /// The small card face of an account row; `true` for the account in use.
+    /// Status indicator dot (accounts list): green when active, muted when standby.
     Mini(bool),
+    /// 4-bar miniature signal strength graphic (0..=4 lit bars).
+    SignalBars(u8),
+    /// Sleek 3px horizontal progress track (0..=1000 permille).
+    Progress(u16),
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Look {
@@ -287,6 +305,13 @@ pub enum Btn {
     Auto(bool),
     /// `.icon-btn.quiet` with the refresh icon; the window text is the accessible name.
     Refresh,
+    /// Physical horizontal slide-breaker switch inside the persistent Control Dock.
+    /// `tone`: 0 idle, 1 ok, 2 warn, 3 bad. Window text is `thumb|ghost|accessible`.
+    Breaker {
+        on: bool,
+        busy: bool,
+        tone: u8,
+    },
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
@@ -509,11 +534,14 @@ pub fn scale(value: i32, dpi: u32) -> i32 {
     (value as i64 * dpi as i64 / 96) as i32
 }
 pub fn content_scale(width: i32, dpi: u32) -> f64 {
-    ((width as f64 * 96.0 / dpi as f64 - 248.0) / 850.0).clamp(0.6, 1.0)
+    ((width as f64 * 96.0 / dpi as f64 - 360.0) / 780.0).clamp(0.65, 1.0)
 }
 const WHITE: COLORREF = rgb(0xffffff);
-/// Width of the sidebar rail in 96-DPI units.
-pub const RAIL: i32 = 194;
+/// Width of the persistent left Control Dock in 96-DPI units.
+pub const RAIL: i32 = 304;
+/// Fixed 96-DPI bounds of the two cards inside the Control Dock: breaker slab and account mini card.
+pub const BREAKER_CARD: (i32, i32, i32, i32) = (18, 64, 286, 266);
+pub const MINI_CARD: (i32, i32, i32, i32) = (18, 280, 286, 396);
 /// The gold chip gradient (`#ecd48c` → `#b88f35` at 135°).
 const CHIP: [(f64, u32); 2] = [(0.0, 0xecd48c), (1.0, 0xb88f35)];
 /// The chip's pad outline and contact line: rgba(80, 58, 14, 0.38) over the chip.
@@ -601,7 +629,17 @@ impl Backdrop<'_> {
             };
         }
         if x < scale(RAIL, self.dpi) as f64 {
-            p.rail
+            let in_box = |(l, t, r, b): (i32, i32, i32, i32)| {
+                x >= scale(l, self.dpi) as f64
+                    && x < scale(r, self.dpi) as f64
+                    && y >= scale(t, self.dpi) as f64
+                    && y < scale(b, self.dpi) as f64
+            };
+            if in_box(BREAKER_CARD) || in_box(MINI_CARD) {
+                p.dock_card
+            } else {
+                p.rail
+            }
         } else {
             p.ground
         }
@@ -749,21 +787,18 @@ unsafe fn outline(dc: HDC, r: RECT, diameter: i32, color: COLORREF, width: i32) 
 unsafe fn surface(dc: HDC, r: RECT, kind: Surface, p: Palette, dpi: u32, behind: COLORREF) {
     match kind {
         Surface::Rule => fill(dc, r, p.line),
-        Surface::Ink => {
-            let width = (1.5 * dpi as f64 / 96.0).round().max(1.0) as i32;
-            fill(
-                dc,
-                RECT {
-                    bottom: r.top + width,
-                    ..r
-                },
-                p.text,
-            )
-        }
-        Surface::Field => rounded(dc, r, scale(16, dpi), p.field, p.line),
-        Surface::Dashed => shape(dc, r, scale(20, dpi), p.ground, p.faint, PS_DASH, 1),
-        Surface::Banner => outline(dc, r, scale(16, dpi), p.gold, 1),
-        Surface::Warning => outline(dc, r, scale(16, dpi), p.warn, 1),
+        Surface::Ink => fill(
+            dc,
+            RECT {
+                bottom: r.top + 1,
+                ..r
+            },
+            p.line,
+        ),
+        Surface::Field => rounded(dc, r, scale(14, dpi), p.field, p.dock_border),
+        Surface::Dashed => shape(dc, r, scale(16, dpi), p.field, p.dock_border, PS_DASH, 1),
+        Surface::Banner => rounded(dc, r, scale(14, dpi), blend(p.warn, p.ground, 0.11), p.warn),
+        Surface::Warning => rounded(dc, r, scale(14, dpi), blend(p.warn, p.ground, 0.11), p.warn),
         Surface::Face(true) => shape(dc, r, scale(32, dpi), p.ground, p.faint, PS_DASH, 1),
         Surface::Face(false) => {
             let saved = clip_round(dc, r, scale(32, dpi));
@@ -835,20 +870,44 @@ pub unsafe fn background(
             },
             p.rail,
         );
-        // `.navs` and `.rail-foot`: white 8% hairlines above the items and above the switch.
-        let hairline = blend(WHITE, p.rail, 0.08);
-        for y in [88, super::toggle_y(rect.bottom, dpi) - 18] {
-            fill(
+        // 1px vertical dock separator on the right edge.
+        fill(
+            dc,
+            RECT {
+                left: rail_width - 1,
+                top: 0,
+                right: rail_width,
+                bottom: rect.bottom,
+            },
+            p.dock_border,
+        );
+        // Persistent Master Breaker Slab and Account Mini Card.
+        for (l, t, r, b) in [BREAKER_CARD, MINI_CARD] {
+            rounded(
                 dc,
                 RECT {
-                    left: scale(14, dpi),
-                    top: scale(y, dpi),
-                    right: rail_width - scale(14, dpi),
-                    bottom: scale(y, dpi) + 1,
+                    left: scale(l, dpi),
+                    top: scale(t, dpi),
+                    right: scale(r, dpi),
+                    bottom: scale(b, dpi),
                 },
-                hairline,
+                scale(24, dpi),
+                p.dock_card,
+                p.dock_border,
             );
         }
+        // Subtle hairline above the day/night footer row.
+        let foot_y = scale(super::toggle_y(rect.bottom, dpi) - 14, dpi);
+        fill(
+            dc,
+            RECT {
+                left: scale(18, dpi),
+                top: foot_y,
+                right: rail_width - scale(18, dpi),
+                bottom: foot_y + 1,
+            },
+            p.dock_border,
+        );
     }
     let backdrop = Backdrop {
         root: rect,
@@ -1054,24 +1113,18 @@ pub unsafe fn static_text(
         Shape::Hidden => return,
         Shape::Lamp(tone) => {
             let (color, alpha) = match tone {
-                1 => (0x5cc795, 0.2),
-                2 => (0xe8a94e, 0.22),
-                3 => (0xf07b6e, 0.22),
-                _ => (0x9aa1a7, 0.2),
+                1 => (p.ok, 0.16),
+                2 => (p.warn, 0.18),
+                3 => (p.bad, 0.16),
+                _ => (p.faint, 0.16),
             };
             let (cx, cy) = (
                 (r.left + r.right) as f64 / 2.0,
                 (r.top + r.bottom) as f64 / 2.0,
             );
             let unit = dpi as f64 / 96.0;
-            ellipse(
-                dc,
-                cx,
-                cy,
-                11.0 * unit,
-                blend(rgb(color), bd.at(cx, cy), alpha),
-            );
-            ellipse(dc, cx, cy, 6.0 * unit, rgb(color));
+            ellipse(dc, cx, cy, 8.5 * unit, blend(color, bd.at(cx, cy), alpha));
+            ellipse(dc, cx, cy, 4.5 * unit, color);
             return;
         }
         Shape::Glyph(kind, ink) => {
@@ -1095,72 +1148,73 @@ pub unsafe fn static_text(
             return;
         }
         Shape::Mini(on) => {
-            let small = RECT {
-                left: r.left + scale(7, dpi),
-                top: r.top + scale(9, dpi),
-                right: r.left + scale(21, dpi),
-                bottom: r.top + scale(19, dpi),
-            };
+            let (cx, cy) = (
+                (r.left + r.right) as f64 / 2.0,
+                (r.top + r.bottom) as f64 / 2.0,
+            );
+            let unit = dpi as f64 / 96.0;
             if on {
-                let saved = clip_round(dc, r, scale(12, dpi));
-                linear(dc, r, &[(0.0, p.face_a), (1.0, p.face_b)], 135.0);
-                let _ = RestoreDC(dc, saved);
-                gradient_round(dc, small, scale(4, dpi), &CHIP);
+                ellipse(dc, cx, cy, 9.0 * unit, blend(p.ok, bd.at(cx, cy), 0.16));
+                ellipse(dc, cx, cy, 5.0 * unit, p.ok);
             } else {
-                rounded(dc, r, scale(12, dpi), p.line, p.line);
-                rounded(dc, small, scale(4, dpi), p.faint, p.faint);
+                ellipse(dc, cx, cy, 5.0 * unit, p.dock_border);
+            }
+            return;
+        }
+        Shape::SignalBars(lit) => {
+            let unit = dpi as f64 / 96.0;
+            let bar_w = (3.5 * unit).round().max(2.0) as i32;
+            let gap = (3.0 * unit).round().max(2.0) as i32;
+            let heights = [6, 10, 14, 18];
+            for (idx, h) in heights.into_iter().enumerate() {
+                let x = r.left + idx as i32 * (bar_w + gap);
+                let bh = scale(h, dpi);
+                let bar_rect = RECT {
+                    left: x,
+                    top: r.bottom - bh,
+                    right: x + bar_w,
+                    bottom: r.bottom,
+                };
+                fill(
+                    dc,
+                    bar_rect,
+                    if (idx as u8) < lit { p.text } else { p.line },
+                );
+            }
+            return;
+        }
+        Shape::Progress(permille) => {
+            fill(dc, r, p.line);
+            let fill_w = ((r.right - r.left) as i64 * permille.min(1000) as i64 / 1000) as i32;
+            if fill_w > 0 {
+                fill(
+                    dc,
+                    RECT {
+                        right: r.left + fill_w,
+                        ..r
+                    },
+                    p.text,
+                );
             }
             return;
         }
         Shape::Brand => {
-            // `.brand-card` 30×21 with its chip, then the name over the school name.
-            let card = RECT {
-                left: r.left,
-                top: r.top + (r.bottom - r.top - scale(21, dpi)) / 2,
-                right: r.left + scale(30, dpi),
-                bottom: r.top + (r.bottom - r.top + scale(21, dpi)) / 2,
-            };
-            gradient_round(dc, card, scale(8, dpi), &[(0.0, 0x3a4651), (1.0, 0x2a333c)]);
-            outline(
-                dc,
-                card,
-                scale(8, dpi),
-                blend(WHITE, rgb(0x323c46), 0.08),
-                1,
-            );
-            let small = RECT {
-                left: card.left + scale(5, dpi),
-                top: card.top + scale(6, dpi),
-                right: card.left + scale(14, dpi),
-                bottom: card.top + scale(13, dpi),
-            };
-            gradient_round(dc, small, scale(4, dpi), &CHIP);
             let text = String::from_utf16_lossy(&window_text(item.hwndItem));
-            let left = card.right + scale(12, dpi);
-            let middle = r.top + scale(24, dpi);
             draw(
                 dc,
                 &text,
-                RECT {
-                    left,
-                    bottom: middle,
-                    ..r
-                },
+                r,
                 fonts[Font::Brand as usize],
-                p.rail_text,
-                DT_SINGLELINE | DT_BOTTOM | DT_LEFT,
+                p.text,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
             );
             draw(
                 dc,
-                "天津科技大学校园网",
-                RECT {
-                    left,
-                    top: middle,
-                    ..r
-                },
+                concat!("v", env!("CARGO_PKG_VERSION")),
+                r,
                 fonts[Font::Tiny as usize],
-                p.rail_text2,
-                DT_SINGLELINE | DT_TOP | DT_LEFT | DT_END_ELLIPSIS,
+                p.faint,
+                DT_SINGLELINE | DT_VCENTER | DT_RIGHT,
             );
             return;
         }
@@ -1221,32 +1275,126 @@ pub unsafe fn button(
     let normal = if pressed { p.line } else { p.field };
     // Transparent buttons (rail items, quiet buttons, idle filter levels) leave `behind`.
     let quiet = if pressed { p.field } else { behind };
-    let (fill, border, color, font, diameter) = match kind {
-        Btn::Nav if active => (p.rail2, p.rail2, WHITE, Font::NavOn, d8),
-        Btn::Nav => {
-            let fill = if pressed {
-                blend(WHITE, behind, 0.05)
-            } else {
-                behind
-            };
-            let color = if pressed { p.rail_text } else { p.rail_text2 };
-            (fill, fill, color, Font::Nav, d8)
+    if let Btn::Breaker { on, busy, tone } = kind {
+        let track_fill = if on {
+            p.breaker_on
+        } else if busy {
+            blend(p.warn, p.dock_card, 0.14)
+        } else {
+            p.breaker_off
+        };
+        let track_border = if on {
+            p.breaker_on
+        } else if busy {
+            p.warn
+        } else {
+            p.dock_border
+        };
+        rounded(dc, rect, scale(20, dpi), track_fill, track_border);
+        let pad = scale(4, dpi);
+        let thumb_w = (rect.right - rect.left - pad * 2) * 48 / 100;
+        let thumb = if on {
+            RECT {
+                left: rect.right - pad - thumb_w,
+                top: rect.top + pad,
+                right: rect.right - pad,
+                bottom: rect.bottom - pad,
+            }
+        } else {
+            RECT {
+                left: rect.left + pad,
+                top: rect.top + pad,
+                right: rect.left + pad + thumb_w,
+                bottom: rect.bottom - pad,
+            }
+        };
+        rounded(dc, thumb, scale(14, dpi), WHITE, WHITE);
+        let dot_color = match tone {
+            1 => p.ok,
+            2 => p.warn,
+            3 => p.bad,
+            _ => p.faint,
+        };
+        let unit = dpi as f64 / 96.0;
+        let cy = (thumb.top + thumb.bottom) as f64 / 2.0;
+        let dot_x = thumb.left as f64 + 18.0 * unit;
+        ellipse(dc, dot_x, cy, 3.5 * unit, dot_color);
+        let mut parts = text.split('|');
+        let thumb_label = parts.next().unwrap_or(text);
+        let ghost_label = parts.next().unwrap_or("");
+        draw(
+            dc,
+            thumb_label,
+            RECT {
+                left: thumb.left + scale(26, dpi),
+                right: thumb.right - scale(6, dpi),
+                ..thumb
+            },
+            fonts[Font::Strong as usize],
+            rgb(0x111317),
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS,
+        );
+        let ghost_rect = if on {
+            RECT {
+                left: rect.left + scale(8, dpi),
+                right: thumb.left - scale(6, dpi),
+                ..rect
+            }
+        } else {
+            RECT {
+                left: thumb.right + scale(6, dpi),
+                right: rect.right - scale(8, dpi),
+                ..rect
+            }
+        };
+        let ghost_color = if on {
+            blend(WHITE, p.breaker_on, 0.72)
+        } else {
+            p.text2
+        };
+        draw(
+            dc,
+            ghost_label,
+            ghost_rect,
+            fonts[Font::Small as usize],
+            ghost_color,
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
+        );
+        if item.itemState.0 & ODS_FOCUS.0 != 0 {
+            outline(dc, rect, scale(20, dpi), p.text, scale(2, dpi).max(1));
         }
+        return;
+    }
+    let (fill, border, color, font, diameter) = match kind {
+        Btn::Nav if active => (behind, behind, p.text, Font::NavOn, 0),
+        Btn::Nav => (
+            behind,
+            behind,
+            if pressed { p.text } else { p.faint },
+            Font::Nav,
+            0,
+        ),
         Btn::Primary => (p.primary, p.primary, p.on_primary, Font::Medium, d8),
-        Btn::Danger => (normal, p.line, p.bad, Font::Medium, d8),
+        Btn::Danger => (normal, p.dock_border, p.bad, Font::Medium, d8),
         Btn::Quiet | Btn::Refresh => (quiet, quiet, p.text2, Font::Medium, d8),
-        Btn::Choice(true) => (p.field, p.gold, p.text, Font::Medium, d8),
-        Btn::Choice(false) => (normal, p.line, p.text2, Font::Normal, d8),
-        Btn::Pill(true) => (p.text, p.text, p.ground, Font::Small, scale(10, dpi)),
+        Btn::Choice(true) => (p.field, p.text, p.text, Font::Medium, d8),
+        Btn::Choice(false) => (normal, p.dock_border, p.text2, Font::Normal, d8),
+        Btn::Pill(true) => (
+            p.primary,
+            p.primary,
+            p.on_primary,
+            Font::Small,
+            scale(10, dpi),
+        ),
         Btn::Pill(false) => (quiet, quiet, p.text2, Font::Small, scale(10, dpi)),
         Btn::Auto(on) => (
             normal,
-            p.line,
-            if on { p.ok } else { p.text2 },
+            p.dock_border,
+            if on { p.ok } else { p.faint },
             Font::Medium,
             d8,
         ),
-        _ => (normal, p.line, p.text, Font::Medium, d8),
+        _ => (normal, p.dock_border, p.text, Font::Medium, d8),
     };
     let fade = |c: COLORREF| if disabled { blend(c, behind, 0.55) } else { c };
     let (fill, border, color) = (fade(fill), fade(border), fade(color));
@@ -1264,27 +1412,30 @@ pub unsafe fn button(
     } else if fill != behind || border != behind {
         rounded(dc, rect, diameter, fill, border);
     }
-    let mut r = rect;
+    let r = rect;
     match kind {
         Btn::Nav => {
-            let size = scale(19, dpi);
-            icon(
-                dc,
-                item.CtlID % 10,
-                r.left + scale(12, dpi),
-                r.top + (r.bottom - r.top - size) / 2,
-                size,
-                if active { fade(p.gold) } else { color },
-            );
-            r.left += scale(43, dpi);
             draw(
                 dc,
                 text,
                 r,
                 fonts[font as usize],
                 color,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER,
             );
+            if active {
+                let h = scale(2, dpi).max(2);
+                self::fill(
+                    dc,
+                    RECT {
+                        left: r.left,
+                        top: r.bottom - h,
+                        right: r.right,
+                        bottom: r.bottom,
+                    },
+                    p.text,
+                );
+            }
         }
         Btn::Refresh | Btn::Auto(_) => {
             let size = scale(17, dpi);
