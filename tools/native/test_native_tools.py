@@ -3,6 +3,7 @@
 import base64
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -113,6 +114,62 @@ class CheckWindowsImportsTests(unittest.TestCase):
             bad.write_bytes(b'NOT_PE')
             with self.assertRaises(ValueError):
                 check_windows_imports.imports(bad)
+
+
+class AppendPackageSizesTests(unittest.TestCase):
+    def _run(self, *args, env=None):
+        return subprocess.run(
+            [sys.executable, str(TOOLS_DIR / 'append_package_sizes.py'), *args],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+
+    def test_appends_markdown_sizes_to_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sizes = Path(tmp) / 'package-sizes.json'
+            sizes.write_text(json.dumps({'NetMate-2.0.0-linux-x64.deb': 2 * 1048576}))
+            summary = Path(tmp) / 'summary.md'
+            summary.write_text('existing\n')
+
+            result = self._run(
+                '--label', 'Linux (x64)', '--sizes', str(sizes), '--summary', str(summary)
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                summary.read_text(),
+                'existing\n'
+                '### Linux (x64) Package Sizes\n'
+                '- `NetMate-2.0.0-linux-x64.deb`: 2.00 MiB (2097152 bytes)\n',
+            )
+
+    def test_uses_github_step_summary_when_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sizes = Path(tmp) / 'package-sizes.json'
+            sizes.write_text(json.dumps({'NetMate-2.0.0-macos-arm64.dmg': 1048576}))
+            summary = Path(tmp) / 'summary.md'
+            env = {**os.environ, 'GITHUB_STEP_SUMMARY': str(summary)}
+
+            result = self._run('--label', 'macOS (arm64)', '--sizes', str(sizes), env=env)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                summary.read_text(),
+                '### macOS (arm64) Package Sizes\n'
+                '- `NetMate-2.0.0-macos-arm64.dmg`: 1.00 MiB (1048576 bytes)\n',
+            )
+
+    def test_requires_summary_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sizes = Path(tmp) / 'package-sizes.json'
+            sizes.write_text('{}')
+            env = {key: value for key, value in os.environ.items() if key != 'GITHUB_STEP_SUMMARY'}
+
+            result = self._run('--label', 'Linux (x64)', '--sizes', str(sizes), env=env)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('GITHUB_STEP_SUMMARY is not set', result.stderr)
 
 
 @unittest.skipUnless(HAS_CRYPTO, 'cryptography is not installed')
