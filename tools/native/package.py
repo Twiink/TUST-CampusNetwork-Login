@@ -22,6 +22,7 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +48,20 @@ def macos_dmg_command(stage: Path, image: Path, mac_version: str | None = None) 
     if major >= 26:
         return ['diskutil', 'image', 'create', 'from', '--volumeName', 'NetMate', '--format', 'UDZO', str(stage), str(image)]
     return ['hdiutil', 'create', '-volname', 'NetMate', '-srcfolder', str(stage), '-ov', '-format', 'ULMO', str(image)]
+
+
+def create_macos_dmg(stage: Path, image: Path, attempts: int = 3, delay: float = 2.0):
+    """创建 macOS DMG 并在出现偶发挂载/磁盘仲裁繁忙错误（如 error code 154）时重试。"""
+    cmd = macos_dmg_command(stage, image)
+    for attempt in range(1, attempts + 1):
+        image.unlink(missing_ok=True)
+        try:
+            run(*cmd)
+            return
+        except subprocess.CalledProcessError:
+            if attempt >= attempts:
+                raise
+            time.sleep(delay * attempt)
 
 
 def main():
@@ -217,8 +232,7 @@ SectionEnd
             # 把 Applications 链接和应用一起放在卷根目录，用户打开 dmg 后可以直接拖拽安装。
             (stage / 'Applications').symlink_to('/Applications')
             image = output / f'NetMate-{VERSION}-macos-{arch}.dmg'
-            image.unlink(missing_ok=True)
-            run(*macos_dmg_command(stage, image))
+            create_macos_dmg(stage, image)
     sizes = {}
     for file in sorted(output.glob('*')):
         if file.is_file() and file.suffix in ('.deb', '.rpm', '.exe', '.zip', '.dmg', '.apk'):

@@ -258,6 +258,33 @@ class MacosDmgCommandTests(unittest.TestCase):
             ],
         )
 
+    def test_retries_transient_dmg_creation_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / 'stage'
+            stage.mkdir()
+            image = Path(tmp) / 'out.dmg'
+            attempts = []
+            original_run = package.run
+            original_sleep = package.time.sleep
+
+            def fake_run(*cmd, cwd=package.ROOT):
+                attempts.append(cmd)
+                if len(attempts) == 1:
+                    image.write_bytes(b'partial')
+                    raise subprocess.CalledProcessError(1, list(cmd))
+                image.write_bytes(b'ok')
+
+            package.run = fake_run
+            package.time.sleep = lambda _seconds: None
+            try:
+                package.create_macos_dmg(stage, image, attempts=3, delay=0)
+            finally:
+                package.run = original_run
+                package.time.sleep = original_sleep
+
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(image.read_bytes(), b'ok')
+
 
 class AndroidStartupSamplingTests(unittest.TestCase):
     def test_returns_home_before_force_stop(self):

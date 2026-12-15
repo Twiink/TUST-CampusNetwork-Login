@@ -24,10 +24,15 @@ class NativeUiTest {
         val device = UiDevice.getInstance(instrumentation)
         for (permission in listOf("android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION", "android.permission.NEARBY_WIFI_DEVICES", "android.permission.POST_NOTIFICATIONS")) device.executeShellCommand("pm grant ${context.packageName} $permission")
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // 等待首屏配置渲染完成且窗口可接收输入后再点击切换按钮，避免点击落在启动过渡/未绘制窗口被 InputDispatcher 吞掉。
+        assertNotNull(device.wait(Until.findObject(By.desc("网络连接状态")), 10000))
         assertNotNull(device.wait(Until.findObject(By.desc("运行状态")), 10000))
+        device.waitForIdle(5000)
         val screenshots=java.io.File(context.getExternalFilesDir(null),"native-visual").apply{mkdirs()}
         for((theme,switch,nextSwitch)in listOf(Triple("light","切换至白天模式","切换至黑夜模式"),Triple("dark","切换至黑夜模式","切换至白天模式"))){
-            device.findObject(By.desc(switch))?.click()
+            val toggle=device.wait(Until.findObject(By.desc(switch)),5000)
+            assertNotNull(toggle)
+            toggle.click()
             assertNotNull(device.wait(Until.findObject(By.desc(nextSwitch)),5000))
             // The home page shows one of the HomeScreen branches, depending on the emulator WiFi.
             for((page,ready)in listOf("运行状态" to Pattern.compile("网络状态|当前 WiFi|未连接 WiFi|正在获取网络状态"),"配置设置" to Pattern.compile("通用设置"),"运行日志" to Pattern.compile("筛选"))){
