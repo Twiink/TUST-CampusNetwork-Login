@@ -34,7 +34,9 @@ def main():
     if args.release: command+=['--release']
     subprocess.run(command,cwd=ROOT,check=True)
     if platform.system()=='Darwin':
-        subprocess.run(['swift','build','-c','release' if args.release else 'debug'],cwd=ROOT/'apps/macos',check=True)
+        swift_cmd=['swift','build','-c','release' if args.release else 'debug']
+        if args.release: swift_cmd+=['-Xswiftc','-Osize']
+        subprocess.run(swift_cmd,cwd=ROOT/'apps/macos',check=True)
         import shutil
         # SwiftPM 默认把产物放在 apps/macos/.build/<config>，而 package.py 和 CI
         # 只扫描 Cargo 的 target 目录；复制后两种语言的可执行文件位于同一层，

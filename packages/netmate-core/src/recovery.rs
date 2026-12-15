@@ -743,8 +743,10 @@ mod tests {
     async fn radio_disabled_never_associates() {
         let p = fake();
         p.network.lock().unwrap().enabled = false;
-        let mut config = Config::default();
-        config.wifi_rules = vec![wifi("backup", 1)];
+        let config = Config {
+            wifi_rules: vec![wifi("backup", 1)],
+            ..Config::default()
+        };
         let mut engine = Recovery::new(p.clone(), config, Snapshot::default());
         engine.run(Trigger::Retry, |_| {}).await.unwrap();
         assert!(p.connections.lock().unwrap().is_empty());
@@ -778,19 +780,21 @@ mod tests {
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
             }
         });
-        let mut config = Config::default();
-        config.accounts = vec![Account {
-            id: "account".into(),
-            username: "fixture".into(),
-            password: "fixture".into(),
-            server_url: url.clone(),
-            ..Account::default()
-        }];
-        config.current_account_id = Some("account".into());
-        config.wifi_rules = vec![WifiRule {
-            requires_auth: true,
-            ..wifi("campus", 1)
-        }];
+        let config = Config {
+            accounts: vec![Account {
+                id: "account".into(),
+                username: "fixture".into(),
+                password: "fixture".into(),
+                server_url: url.clone(),
+                ..Account::default()
+            }],
+            current_account_id: Some("account".into()),
+            wifi_rules: vec![WifiRule {
+                requires_auth: true,
+                ..wifi("campus", 1)
+            }],
+            ..Config::default()
+        };
         let mut engine = Recovery::new(p, config, Snapshot::default());
         engine.probes = vec![url];
         engine.run(Trigger::Login, |_| {}).await.unwrap();
@@ -1041,18 +1045,20 @@ mod tests {
             }
         });
 
-        let mut config = Config::default();
-        config.accounts = vec![Account {
-            id: "acc".into(),
-            username: "student".into(),
-            server_url: url.clone(),
-            ..Account::default()
-        }];
-        config.current_account_id = Some("acc".into());
-        config.wifi_rules = vec![WifiRule {
-            requires_auth: true,
-            ..wifi("campus", 1)
-        }];
+        let config = Config {
+            accounts: vec![Account {
+                id: "acc".into(),
+                username: "student".into(),
+                server_url: url.clone(),
+                ..Account::default()
+            }],
+            current_account_id: Some("acc".into()),
+            wifi_rules: vec![WifiRule {
+                requires_auth: true,
+                ..wifi("campus", 1)
+            }],
+            ..Config::default()
+        };
 
         let initial = Snapshot {
             network: net,

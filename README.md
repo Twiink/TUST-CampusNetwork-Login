@@ -106,7 +106,7 @@ python3 tools/native/package.py --format mac
 
 ```bash
 # 1. 先跑 JVM 单元测试，再构建 Release APK
-bash apps/mobile/android/gradlew -p apps/mobile/android \
+bash apps/android/gradlew -p apps/android \
   :app:testDebugUnitTest :app:assembleRelease
 
 # 2. 校验 APK 结构，并把 release APK 复制到 dist-native/
@@ -123,16 +123,17 @@ python3 tools/native/copy_apk.py
 │   ├── agent/                    # 桌面后台：IPC 服务、事件循环、托盘、更新安装
 │   ├── native-ui/                # Windows Win32 与 Linux GTK4 界面
 │   ├── macos/                    # Swift AppKit 界面、CoreWLAN 菜单栏宿主
-│   └── mobile/android/           # Android Kotlin 界面、:network 服务、AIDL
+│   └── android/                  # Android Kotlin 界面、:network 服务、AIDL
 ├── packages/
-│   ├── netmate-core/             # 协议、配置、认证、恢复状态机、日志、更新
-│   ├── netmate-platform/         # Linux/Windows/macOS 的 WiFi 与网络信息适配
-│   └── native/                   # 旧 Electron 使用的 N-API 模块，保留作对照
+│   ├── netmate-ipc/              # 轻量 IPC 协议、共享 DTO、传输层与脱敏工具
+│   ├── netmate-core/             # 配置、认证、恢复状态机、SQLite 日志、签名更新
+│   └── netmate-platform/         # Linux/Windows/macOS 的 WiFi 与网络信息适配
+├── fixtures/                     # 跨端共享的门户协议测试夹具
 ├── tools/native/                 # 构建、打包、冒烟、测量、发布元数据脚本
-├── shell/                        # 发布门禁、端口检查和旧版辅助脚本
+├── shell/                        # Git hooks 校验与安装脚本
 ├── .github/workflows/            # CI、四平台原生构建、稳定性与发布流程
 ├── Cargo.toml                    # Rust workspace 与唯一版本源
-└── package.json                  # 旧 Electron/RN 命令和新版入口的快捷命令
+└── Makefile                      # 零依赖的常用构建、打包与测试入口
 ```
 
 ## 架构
@@ -306,17 +307,17 @@ SHA256SUMS
 ## 测试与质量门禁
 
 ```bash
-# 核心状态机、配置、认证、日志和平台适配器单元测试
-cargo test --locked -p netmate-core -p netmate-platform
+# 核心状态机、IPC、配置、认证、日志和平台适配器单元测试
+cargo test --locked --workspace
 
 # Rust 静态检查；警告视为错误
-cargo clippy --locked -p netmate-core -p netmate-agent -p netmate-ui -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 
 # 检查格式
 cargo fmt --all -- --check
 
 # Android JVM 单元测试
-bash apps/mobile/android/gradlew -p apps/mobile/android :app:testDebugUnitTest
+bash apps/android/gradlew -p apps/android :app:testDebugUnitTest
 ```
 
 CI 还覆盖 AT-SPI/Xvfb、Windows UI Automation、macOS XCTest、Android instrumentation、日夜主题截图、主题切换输入保留和 100 次窗口生命周期。后台上限、启动分布和两小时空闲内存回归由 `tools/native/` 下的测量脚本生成，结果见对应 [Actions 运行](https://github.com/Twiink/TUST-CampusNetwork-Login/actions)。
@@ -324,7 +325,7 @@ CI 还覆盖 AT-SPI/Xvfb、Windows UI Automation、macOS XCTest、Android instru
 ## 开发约定
 
 - Rust 使用 2024 edition；新产品代码不得重新引入 Node、Electron、Hermes 或 WebView 运行时。
-- 修改 `Command`、`Snapshot` 或字段语义时，必须同步更新四个客户端，并在必要时提升 `netmate-core/src/protocol.rs` 的 `VERSION`。
+- 修改 `Command`、`Snapshot` 或字段语义时，必须同步更新四个客户端，并在必要时提升 `packages/netmate-ipc/src/protocol.rs` 的 `VERSION`。
 - 密码、令牌、Cookie 和含凭据连接串只能进入系统凭据存储；日志、错误、导出和提交内容都必须脱敏。
 - 认证和恢复逻辑优先写纯函数或可注入的 `Wifi` trait 测试，不依赖真实校园门户。
 - 原生 UI 的页面结构和视觉行为以 `apps/native-ui/src/linux.rs` 为基准，Windows/AppKit/Android 保持同一信息架构。
@@ -358,10 +359,6 @@ Android 10+ 在后台读取 SSID 需要定位/附近设备权限；未授权时�
 **日志为什么少了**
 
 日志按 7 天和 20 MiB 双上限滚动清理；队列满时会写入一条“省略 N 条记录”的告警，而不是无限占用内存。导出前会先清理旧的 `exports/` 文件。
-
-## 旧版代码
-
-旧 Electron/React Native 源码、旧依赖和协议测试夹具暂时保留，作为 2.0 原生化之前的行为基线。根目录 `legacy:*` 命令仅用于历史对照，不进入新产品发布；原生路径完成跨平台验收后再删除。
 
 ## 许可证
 

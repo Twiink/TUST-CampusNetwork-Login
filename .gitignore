@@ -1,59 +1,19 @@
-# Dependencies
-node_modules/
-.pnp
-.pnp.js
-.pnpm-store/
-.yarn/cache/
-.yarn/unplugged/
-.yarn/install-state.gz
-
-# 包管理器锁文件（monorepo 统一使用 pnpm-lock.yaml）
-package-lock.json
-npm-shrinkwrap.json
-yarn.lock
-bun.lock
-bun.lockb
-
 # Build outputs
 dist/
-dist-ssr/
-dist-electron/
 build/
-# 但保留桌面端打包所需的图标资源目录
-!apps/desktop/build/
-apps/desktop/build/mac/
-apps/desktop/build/win/
-apps/desktop/build/png/
-apps/desktop/build/*.bak
-apps/desktop/build/.metadata_never_index
 out/
 release/
-*.tsbuildinfo
 
 # Logs
 logs/
 *.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-# Testing
-coverage/
-.nyc_output/
-test-results/
-playwright-report/
-.vitest-cache/
 
 # Environment and local configuration
 .env
 .env.*
 !.env.example
 *.local
-**/.xcode.env.local
 local.properties
-apps/mobile/.bundle/
 
 # Editor directories and files
 .vscode/*
@@ -63,7 +23,6 @@ apps/mobile/.bundle/
 *.iml
 *.sublime-project
 *.sublime-workspace
-.vscode-test/
 
 # OS files
 .DS_Store
@@ -102,12 +61,11 @@ DerivedData/
 *.xcarchive
 *.xcuserstate
 xcuserdata/
-**/Pods/
 
-# Signing material (keep the standard React Native debug keystore)
+# Signing material (keep the local debug keystore)
 *.jks
 *.keystore
-!apps/mobile/android/app/debug.keystore
+!apps/android/app/debug.keystore
 *.p12
 *.pfx
 *.pem
@@ -115,35 +73,21 @@ xcuserdata/
 *.mobileprovision
 release.keystore
 
-# Claude Code
+# Agent / IDE local rules & state
 .claude/
 CLAUDE.md
 GEMINI.md
 AGENTS.md
-
-# ZCode
 .zcode/
+.impeccable/
 
 # Rust / native
 /target/
-packages/native/*/netmate_native.*.node
-packages/native/*/*.node
 
-# Android release sources are code, not generated release output.
-!apps/mobile/android/app/src/release/
-!apps/mobile/android/app/src/release/**
-
-# Isolated E2E builds and diagnostics
-dist-e2e/
-.maestro/
-.playwright-mcp/
-android-e2e-apks/
+# Isolated diagnostics and release staging
 release-smoke/
 release-assets/
 previous-release/
-
-# Agent tooling local state
-.impeccable/
 
 # Native distribution and generated native IDE projects
 /dist-native/
@@ -151,8 +95,3 @@ previous-release/
 /apps/macos/generated/
 /apps/macos/NetMate.xcodeproj/
 **/__pycache__/
-# OpenViking local-only state; config.json stays trackable
-.openviking/config.local.json
-.openviking/media/
-.openviking/downloads/
-.openviking/pending-memory.md

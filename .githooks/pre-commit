@@ -6,61 +6,45 @@ ROOT_DIR="$(git rev-parse --show-toplevel)"
 . "$ROOT_DIR/shell/git-hooks/common.sh"
 cd "$ROOT_DIR"
 
-ensure_command pnpm || exit 1
+print_section '检查暂存区空白符与冲突标记'
+git diff --cached --check
 
-# 可被 ESLint 检查的暂存文件（仅 apps/ 与 packages/ 内的源码）。
-STAGED_LINT="$(git diff --cached --name-only --diff-filter=ACMR -- \
-  '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' \
-  | grep -E '^(apps|packages)/' \
-  | grep -Ev '/(dist|dist-electron|build|coverage|test-results)/' \
-  | grep -Ev '^apps/mobile/(android|ios)/' \
-  || true)"
-
-if [ -z "$STAGED_LINT" ]; then
-  print_skip '没有暂存的源码文件，跳过 ESLint 检查。'
+STAGED_RS="$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs' || true)"
+if [ -z "$STAGED_RS" ]; then
+  print_skip '没有暂存的 Rust 源码文件，跳过 rustfmt 检查。'
 else
-  # 暂存区与工作区同时修改同一文件会导致 lint 结果与提交内容不一致。
-  UNSTAGED_LINT="$(git diff --name-only --diff-filter=ACMR -- \
-    '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' \
-    | grep -E '^(apps|packages)/' \
-    | grep -Ev '/(dist|dist-electron|build|coverage|test-results)/' \
-    | grep -Ev '^apps/mobile/(android|ios)/' \
-    || true)"
-
-  PARTIALLY_STAGED="$(printf '%s\n' "$STAGED_LINT" | while IFS= read -r file; do
-    [ -n "$file" ] || continue
-    if printf '%s\n' "$UNSTAGED_LINT" | grep -Fxq "$file"; then
-      printf '%s\n' "$file"
-    fi
-  done)"
-
-  if [ -n "$PARTIALLY_STAGED" ]; then
-    print_error '暂存区与工作区同时修改了源码文件；请先整理为全量暂存，再提交。'
-    printf '%s\n' "$PARTIALLY_STAGED" | sed 's/^/  /' >&2
-    exit 1
+  if command -v rustfmt >/dev/null 2>&1; then
+    print_section '检查暂存 Rust 源码格式（rustfmt）'
+    printf '%s\n' "$STAGED_RS" | while IFS= read -r file; do
+      [ -n "$file" ] || continue
+      rustfmt --edition 2024 --check "$file"
+    done
+  else
+    print_warn '未找到 rustfmt，跳过暂存 Rust 源码格式检查。'
   fi
+fi
 
-  print_section '检查暂存的源码文件（ESLint）'
-  printf '%s\n' "$STAGED_LINT" | while IFS= read -r file; do
+STAGED_PY="$(git diff --cached --name-only --diff-filter=ACMR -- '*.py' || true)"
+if [ -z "$STAGED_PY" ]; then
+  print_skip '没有暂存的 Python 脚本，跳过语法检查。'
+else
+  ensure_command python3 || exit 1
+  print_section '检查暂存 Python 脚本语法（py_compile）'
+  printf '%s\n' "$STAGED_PY" | while IFS= read -r file; do
     [ -n "$file" ] || continue
-    pkg_dir="$(printf '%s' "$file" | cut -d/ -f1-2)"
-    rel_path="${file#"$pkg_dir"/}"
-    printf '· %s\n' "$file"
-    pnpm -C "$pkg_dir" exec eslint "$rel_path"
+    python3 -m py_compile "$file"
   done
 fi
 
-# Prettier 格式检查（与 CI 的 format:check 对齐，仅检查暂存文件）。
-STAGED_FORMAT="$(git diff --cached --name-only --diff-filter=ACMR -- \
-  '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '*.css' '*.md' \
-  || true)"
-
-if [ -z "$STAGED_FORMAT" ]; then
-  print_skip '没有暂存的格式化目标文件，跳过 Prettier 检查。'
-else
-  print_section '检查暂存文件格式（Prettier）'
-  printf '%s\n' "$STAGED_FORMAT" | while IFS= read -r file; do
+STAGED_SH="$(git diff --cached --name-only --diff-filter=ACMR -- '*.sh' || true)"
+if [ -n "$STAGED_SH" ]; then
+  print_section '检查暂存 Shell 脚本语法'
+  printf '%s\n' "$STAGED_SH" | while IFS= read -r file; do
     [ -n "$file" ] || continue
-    pnpm exec prettier --check "$file"
+    if head -n 1 "$file" | grep -q 'bash'; then
+      bash -n "$file"
+    else
+      sh -n "$file"
+    fi
   done
 fi

@@ -20,6 +20,6 @@ if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^\.githooks/|^shell/install-git-ho
   fi
 fi
 
-if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^pnpm-lock\.yaml$|(^|/)package\.json$'; then
-  print_warn '依赖定义发生变化，请执行：pnpm install'
+if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^Cargo\.lock$|(^|/)Cargo\.toml$'; then
+  print_warn 'Rust 依赖定义发生变化，请按需重新构建或运行 cargo test --locked --workspace'
 fi

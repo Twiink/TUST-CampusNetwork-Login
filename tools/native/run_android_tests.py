@@ -6,7 +6,7 @@ import subprocess
 if os.environ.get('CI')!='true':raise SystemExit('Run native instrumentation in CI or on the dedicated validation device')
 root=Path(__file__).resolve().parents[2]
 package='com.netmate.app.debug'
-for apk in ('apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk','apps/mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'):
+for apk in ('apps/android/app/build/outputs/apk/debug/app-debug.apk','apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'):
  subprocess.run(['adb','install','-r',str(root/apk)],check=True)
 output=root/'dist-native/instrumentation';output.mkdir(parents=True,exist_ok=True)
 classes=['auth.NativeEngineIntegrationTest','auth.PlatformHardeningIntegrationTest','logging.LogExportIntegrationTest','ipc.NetworkServiceIntegrationTest','NativeUiTest']

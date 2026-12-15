@@ -8,22 +8,22 @@
 //! Native WiFi 返回变长数组，解析时按原始指针和数量遍历，而不是依赖 Rust 的
 //! 数组边界；否则多网卡机器会在读取第二个适配器时越界或恐慌。
 use crate::{
-    default_route_ipv4, is_usable_ipv4, is_usable_ipv6, Error, NativeNetworkInfo, NativeWifiInfo,
-    NetworkCallback, Result, Status,
+    Error, NativeNetworkInfo, NativeWifiInfo, NetworkCallback, Result, Status, default_route_ipv4,
+    is_usable_ipv4, is_usable_ipv6,
 };
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST,
-    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
+    GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::NetworkManagement::WiFi::{
-    dot11_BSS_type_infrastructure, wlan_interface_state_connected,
-    wlan_intf_opcode_current_connection, WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory,
-    WlanGetNetworkBssList, WlanOpenHandle, WlanQueryInterface, WlanRegisterNotification,
     L2_NOTIFICATION_DATA, WLAN_BSS_ENTRY, WLAN_CONNECTION_ATTRIBUTES, WLAN_NOTIFICATION_SOURCE_ALL,
+    WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanGetNetworkBssList, WlanOpenHandle,
+    WlanQueryInterface, WlanRegisterNotification, dot11_BSS_type_infrastructure,
+    wlan_interface_state_connected, wlan_intf_opcode_current_connection,
 };
 
 static WATCHER: OnceLock<Watcher> = OnceLock::new();
@@ -312,10 +312,10 @@ fn extract_adapter(adapter: &IP_ADAPTER_ADDRESSES_LH) -> NativeNetworkInfo {
     while !dns_cursor.is_null() {
         let server = unsafe { &*dns_cursor };
         dns_cursor = server.Next;
-        if let Some(text) = format_sockaddr(server.Address.lpSockaddr.cast()) {
-            if !dns.contains(&text) {
-                dns.push(text);
-            }
+        if let Some(text) = format_sockaddr(server.Address.lpSockaddr.cast())
+            && !dns.contains(&text)
+        {
+            dns.push(text);
         }
     }
     let mut gateway = None;
@@ -323,11 +323,11 @@ fn extract_adapter(adapter: &IP_ADAPTER_ADDRESSES_LH) -> NativeNetworkInfo {
     while !gateway_cursor.is_null() {
         let server = unsafe { &*gateway_cursor };
         gateway_cursor = server.Next;
-        if let Some(text) = format_sockaddr(server.Address.lpSockaddr.cast()) {
-            if !text.contains(':') {
-                gateway = Some(text);
-                break;
-            }
+        if let Some(text) = format_sockaddr(server.Address.lpSockaddr.cast())
+            && !text.contains(':')
+        {
+            gateway = Some(text);
+            break;
         }
     }
 
@@ -372,14 +372,14 @@ fn adapter_info(
             unsafe { std::ffi::CStr::from_ptr(adapter.AdapterName.0.cast()) }.to_string_lossy();
         let info = extract_adapter(adapter);
 
-        if let Some(guid) = wifi_guid {
-            if matches_wifi_adapter(&name, guid) {
-                if info.ipv4.is_some() {
-                    return Some(info);
-                }
-                wifi_fallback = Some(info);
-                continue;
+        if let Some(guid) = wifi_guid
+            && matches_wifi_adapter(&name, guid)
+        {
+            if info.ipv4.is_some() {
+                return Some(info);
             }
+            wifi_fallback = Some(info);
+            continue;
         }
 
         if let Some(ref ip) = info.ipv4 {
@@ -479,7 +479,7 @@ pub fn watch_network(callback: NetworkCallback) -> Result<bool> {
         return Ok(false);
     }
 
-    // 句柄与注册需要存活到进程结束；napi 模块无卸载场景，泄漏是刻意的生命周期管理。
+    // 句柄与注册需要存活到后台进程结束，不提前释放是刻意的生命周期管理。
     std::mem::forget(handle);
     Ok(true)
 }
@@ -488,7 +488,7 @@ unsafe extern "system" fn wlan_notification_callback(
     _notification: *mut L2_NOTIFICATION_DATA,
     context: *mut core::ffi::c_void,
 ) {
-    let watcher = context.cast::<Watcher>().as_ref();
+    let watcher = unsafe { context.cast::<Watcher>().as_ref() };
     if let Some(watcher) = watcher {
         (watcher.callback)();
     }
@@ -501,9 +501,9 @@ mod identity_tests {
 
     #[test]
     fn wifi_adapter_uses_wlan_guid_and_does_not_borrow_vpn_addresses() {
-        use windows::core::{GUID, PSTR};
         use windows::Win32::NetworkManagement::IpHelper::IP_ADAPTER_UNICAST_ADDRESS_LH;
         use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+        use windows::core::{GUID, PSTR};
         let guid = GUID::from_u128(0x00112233_4455_6677_8899_aabbccddeeff);
         let mut wifi_name = b"{00112233-4455-6677-8899-aabbccddeeff}\0".to_vec();
         let mut vpn_name = b"{11112233-4455-6677-8899-aabbccddeeff}\0".to_vec();

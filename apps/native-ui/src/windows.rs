@@ -11,9 +11,8 @@
 mod appearance;
 use crate::client::{self, Event};
 use appearance::{Badge, Btn, Font, Ink, Look, Palette, Shape, Surface, scale};
-use netmate_core::{
-    journal::LogQuery,
-    model::{Network, WifiRule},
+use netmate_ipc::{
+    dto::{LogQuery, Network, WifiRule},
     protocol::Command,
 };
 use serde_json::{Value, json};
@@ -233,7 +232,7 @@ fn set_draft(key: &str, value: &str) {
     ui().drafts.insert(key.into(), value.into());
 }
 fn now_ms() -> u64 {
-    netmate_core::model::now()
+    netmate_ipc::now()
 }
 fn remaining(deadline: &Value) -> Option<u64> {
     let deadline = deadline.as_u64()?;
@@ -334,7 +333,7 @@ fn same_identity(rule: &Value, ssid: &str, security: Option<&str>, bssid: Option
     if security.is_none() && bssid.is_none() {
         return true;
     }
-    let norm = |s: Option<&str>| s.map(netmate_core::model::security);
+    let norm = |s: Option<&str>| s.map(netmate_ipc::security);
     norm(rule["security"].as_str()) == norm(security)
         && rule["bssid"].as_str().map(str::to_ascii_lowercase) == bssid.map(str::to_ascii_lowercase)
 }
@@ -372,7 +371,7 @@ fn flush() {
         if s.edits.is_empty() {
             return;
         }
-        let edits: Vec<Edit> = s.edits.drain(..).collect();
+        let edits: Vec<Edit> = std::mem::take(&mut s.edits);
         let mut config = s.config.clone();
         for edit in &edits {
             edit(&mut config);
@@ -753,7 +752,7 @@ unsafe fn feedback(h: HWND, message: &str) {
     set_text(h, 90, message);
 }
 /// Marks one button of a choice group as selected without re-rendering.
-unsafe fn select(h: HWND, group: &[u16], chosen: u16) {
+unsafe fn select(_h: HWND, group: &[u16], chosen: u16) {
     let handles: Vec<isize> = {
         let mut s = ui();
         s.children
@@ -1120,19 +1119,14 @@ fn trace_file() -> Option<std::path::PathBuf> {
 
 fn trace(stage: &str) {
     use std::io::Write;
-    if let Some(path) = trace_file() {
-        if let Ok(mut file) = std::fs::OpenOptions::new()
+    if let Some(path) = trace_file()
+        && let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
-        {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            let _guard = TRACE_LOCK.lock();
-            let _ = writeln!(file, "{stage}");
-        }
+    {
+        let _guard = TRACE_LOCK.lock();
+        let _ = writeln!(file, "{stage}");
     }
 }
 
@@ -4495,7 +4489,7 @@ unsafe fn on_reply(h: HWND, command: Command, value: Value) {
                 s.config = value;
                 if saved {
                     s.saving = false;
-                    let prefixes: Vec<String> = s.clear_on_save.drain(..).collect();
+                    let prefixes: Vec<String> = std::mem::take(&mut s.clear_on_save);
                     s.drafts
                         .retain(|key, _| !prefixes.iter().any(|p| key.starts_with(p.as_str())));
                 }

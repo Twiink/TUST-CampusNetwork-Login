@@ -10,28 +10,12 @@
 
 use crate::model::now;
 use anyhow::{Result, bail};
+pub use netmate_ipc::{dto::LogQuery, redact};
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path};
 const RETENTION: u64 = 7 * 24 * 3600 * 1000;
 const BUDGET: u64 = 20 * 1024 * 1024;
-
-/// 稳定的游标分页查询。
-///
-/// `level`/`source`/`keyword` 为空表示不筛选；`limit` 由日志库限制在
-/// 1..=200，传 0 时使用默认的 200 条。
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct LogQuery {
-    pub cursor: Option<String>,
-    pub limit: u32,
-    pub level: String,
-    pub source: String,
-    pub keyword: String,
-    pub start_time: Option<u64>,
-    pub end_time: Option<u64>,
-}
 
 /// 持有 SQLite 连接，并维护用于清理的内存字节统计。
 pub struct Journal {
@@ -347,20 +331,6 @@ impl Journal {
     }
 }
 
-/// 对自由文本同时执行门户 URL 脱敏和键值密钥脱敏。
-///
-/// URL 规则故意较宽：完整的 eportal URL 查询串包含用户名、密码和客户端地址，
-/// 对日志排查没有价值，直接整体替换。键值规则覆盖 JSON、查询字符串和
-/// shell 风格的 `key=value` 输出，避免密码换个格式就漏掉。
-pub fn redact(text: &str) -> String {
-    if text.to_ascii_lowercase().contains("/eportal/portal/") {
-        return "[门户请求地址已脱敏]".into();
-    }
-    static SECRETS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?i)((?:password|user_password|passwd|pwd|secret|psk|token|authorization|cookie|keyMaterial|api_key)\s*["']?\s*[=:]\s*)(?:"(?:\\.|[^"\n])*"|'(?:\\.|[^'\n])*'|[^\s&\n]+)"#).unwrap()
-    });
-    SECRETS.replace_all(text, "${1}[REDACTED]").into_owned()
-}
 fn redact_value(v: Value) -> Value {
     match v {
         Value::Object(m) => Value::Object(

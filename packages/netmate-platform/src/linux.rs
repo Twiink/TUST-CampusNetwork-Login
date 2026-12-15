@@ -8,8 +8,8 @@
 //! 丢弃，未知安全套件不会被降级成 WPA2。`watch_network` 加入 `mlme` 组播组，
 //! 并把短时间内的多条事件去抖成一次回调。
 use crate::{
-    default_route_ipv4, is_usable_ipv4, is_usable_ipv6, Error, NativeNetworkInfo, NativeWifiInfo,
-    NetworkCallback, Result, Status,
+    Error, NativeNetworkInfo, NativeWifiInfo, NetworkCallback, Result, Status, default_route_ipv4,
+    is_usable_ipv4, is_usable_ipv6,
 };
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -569,21 +569,21 @@ fn read_interfaces(preferred_ifindex: Option<u32>) -> Option<InterfaceData> {
     }
 
     // 2) WiFi 未连或无可用 IPv4 时（如有线网/多网卡），按内核路由选出的出站 IPv4 匹配接口。
-    if selected_ifindex.is_none() {
-        if let Some(ref target_ip) = route_ip {
-            let mut cursor = list.ptr;
-            while !cursor.is_null() {
-                let entry = unsafe { &*cursor };
-                cursor = entry.next;
-                if entry.addr.is_null() || entry.name.is_null() || (entry.flags & IFF_UP) == 0 {
-                    continue;
-                }
-                if unsafe { *entry.addr }.sa_family == AF_INET {
-                    let addr = unsafe { &*(entry.addr.cast::<SockaddrIn>()) };
-                    if format_inet(&addr.addr) == *target_ip {
-                        selected_ifindex = Some(unsafe { libc::if_nametoindex(entry.name) });
-                        break;
-                    }
+    if selected_ifindex.is_none()
+        && let Some(ref target_ip) = route_ip
+    {
+        let mut cursor = list.ptr;
+        while !cursor.is_null() {
+            let entry = unsafe { &*cursor };
+            cursor = entry.next;
+            if entry.addr.is_null() || entry.name.is_null() || (entry.flags & IFF_UP) == 0 {
+                continue;
+            }
+            if unsafe { *entry.addr }.sa_family == AF_INET {
+                let addr = unsafe { &*(entry.addr.cast::<SockaddrIn>()) };
+                if format_inet(&addr.addr) == *target_ip {
+                    selected_ifindex = Some(unsafe { libc::if_nametoindex(entry.name) });
+                    break;
                 }
             }
         }
@@ -1177,42 +1177,40 @@ fn wifi_snapshot() -> Result<NativeWifiInfo> {
         s.split(':')
             .filter_map(|b| u8::from_str_radix(b, 16).ok())
             .collect::<Vec<u8>>()
-    }) {
-        if ap_mac.len() == 6 {
-            let mut sta_buf = [0u8; 256];
-            let mut sta_out = Vec::with_capacity(4096);
-            let attrs = vec![
-                (ATTR_IFINDEX, ifindex.to_ne_bytes().to_vec()),
-                (ATTR_MAC, ap_mac),
-            ];
-            if let Ok(len) = build_genl(&mut sta_buf, family_id, CMD_GET_STATION, &attrs, false) {
-                let _ = send_and_recv(sock.fd, &mut sta_buf, len, &mut sta_out);
-                parse_msgs(&sta_out, family_id, |cmd, attrs| {
-                    if cmd != CMD_NEW_STATION {
-                        return;
-                    }
-                    parse_attrs(attrs, &mut |typ, data| {
-                        if typ == ATTR_STA_INFO {
-                            parse_attrs(data, &mut |styp, sdata| match styp {
-                                STA_INFO_SIGNAL if !sdata.is_empty() => {
-                                    rssi = Some((sdata[0] as i8) as i32)
+    }) && ap_mac.len() == 6
+    {
+        let mut sta_buf = [0u8; 256];
+        let mut sta_out = Vec::with_capacity(4096);
+        let attrs = vec![
+            (ATTR_IFINDEX, ifindex.to_ne_bytes().to_vec()),
+            (ATTR_MAC, ap_mac),
+        ];
+        if let Ok(len) = build_genl(&mut sta_buf, family_id, CMD_GET_STATION, &attrs, false) {
+            let _ = send_and_recv(sock.fd, &mut sta_buf, len, &mut sta_out);
+            parse_msgs(&sta_out, family_id, |cmd, attrs| {
+                if cmd != CMD_NEW_STATION {
+                    return;
+                }
+                parse_attrs(attrs, &mut |typ, data| {
+                    if typ == ATTR_STA_INFO {
+                        parse_attrs(data, &mut |styp, sdata| match styp {
+                            STA_INFO_SIGNAL if !sdata.is_empty() => {
+                                rssi = Some((sdata[0] as i8) as i32)
+                            }
+                            STA_INFO_TX_BITRATE => parse_attrs(sdata, &mut |rtyp, rdata| {
+                                if rtyp == RATE_INFO_BITRATE32 && rdata.len() >= 4 {
+                                    link_speed = Some(
+                                        u32::from_ne_bytes([rdata[0], rdata[1], rdata[2], rdata[3]])
+                                            as i32
+                                            / 10,
+                                    );
                                 }
-                                STA_INFO_TX_BITRATE => parse_attrs(sdata, &mut |rtyp, rdata| {
-                                    if rtyp == RATE_INFO_BITRATE32 && rdata.len() >= 4 {
-                                        link_speed = Some(
-                                            u32::from_ne_bytes([
-                                                rdata[0], rdata[1], rdata[2], rdata[3],
-                                            ]) as i32
-                                                / 10,
-                                        );
-                                    }
-                                }),
-                                _ => {}
-                            });
-                        }
-                    });
+                            }),
+                            _ => {}
+                        });
+                    }
                 });
-            }
+            });
         }
     }
 

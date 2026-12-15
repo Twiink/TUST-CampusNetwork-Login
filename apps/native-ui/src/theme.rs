@@ -3,7 +3,7 @@
 //! 主题刻意不写入 `config-v1.json`：它是每台设备的显示偏好，不属于网络策略，
 //! 也不应随账号同步。写入放到独立线程并合并连续选择，因为 `atomic_write`
 //! 会执行 `fsync`，否则可能卡住切换动画的前几帧。
-use netmate_core::store::{atomic_write, data_dir, private_dir};
+use netmate_ipc::paths::{atomic_write, data_dir, private_dir};
 use std::sync::{Condvar, Mutex};
 
 pub fn saved_dark() -> Option<bool> {

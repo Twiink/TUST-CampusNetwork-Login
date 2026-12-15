@@ -15,6 +15,7 @@ Android APK 的签名由 Gradle 完成，本脚本不重复处理；macOS 使用
 Rust 后台/界面，在 macOS 上还会额外构建 Swift 窗口和菜单栏宿主。
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import platform
@@ -22,7 +23,6 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['package']['version']
@@ -52,7 +52,7 @@ def main():
         packages = ['-p', 'netmate-agent'] + ([] if host == 'Darwin' else ['-p', 'netmate-ui'])
         run('cargo', 'build', '--release', '--locked', *packages, *target)
         if host == 'Darwin':
-            run('swift', 'build', '-c', 'release', cwd=ROOT / 'apps/macos')
+            run('swift', 'build', '-c', 'release', '-Xswiftc', '-Osize', cwd=ROOT / 'apps/macos')
     kind = args.format or {'Linux': 'deb', 'Windows': 'exe', 'Darwin': 'mac'}[host]
     with tempfile.TemporaryDirectory(prefix='netmate-package-') as temporary:
         stage = Path(temporary)
@@ -93,7 +93,7 @@ def main():
                 prerm = control / 'prerm'
                 prerm.write_text('#!/bin/sh\nset -e\npkill -x netmate-ui 2>/dev/null || true\npkill -x netmate-agent 2>/dev/null || true\nexit 0\n')
                 prerm.chmod(0o755)
-                run('dpkg-deb', '--root-owner-group', '--build', stage, output / f'NetMate-{VERSION}-linux-{arch}.deb')
+                run('dpkg-deb', '--root-owner-group', '-Zxz', '-z9', '--build', stage, output / f'NetMate-{VERSION}-linux-{arch}.deb')
             else:
                 top = stage / 'rpmbuild'
                 for name in ('BUILD', 'BUILDROOT', 'RPMS', 'SOURCES', 'SPECS', 'SRPMS'):
@@ -101,6 +101,7 @@ def main():
                 spec = top / 'SPECS/netmate.spec'
                 spec.write_text(
                     f'%define debug_package %{{nil}}\n'
+                    f'%define _binary_payload w9.xzdio\n'
                     f'Name: netmate-native\n'
                     f'Version: {VERSION}\n'
                     f'Release: 1\n'
@@ -126,6 +127,8 @@ def main():
             installer = stage / 'installer.nsi'
             uninstall_key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\NetMate'
             installer.write_text(f'''Unicode true
+SetCompressor /SOLID lzma
+SetCompressorDictSize 32
 Name "NetMate"
 OutFile "{output / f'NetMate-{VERSION}-windows-{arch}.exe'}"
 InstallDir "$LOCALAPPDATA\\Programs\\NetMate"
@@ -178,7 +181,9 @@ SectionEnd
             app = stage / 'NetMate.app'; executables = app / 'Contents/MacOS'; executables.mkdir(parents=True)
             shutil.copy2(binary / 'netmate-agent', executables / 'netmate-agent')
             for name in ('netmate-ui', 'netmate-host'):
-                shutil.copy2(ROOT / 'apps/macos/.build/release' / name, executables / name)
+                dst = executables / name
+                shutil.copy2(ROOT / 'apps/macos/.build/release' / name, dst)
+                run('strip', '-x', dst)
             with (app / 'Contents/Info.plist').open('wb') as file:
                 plistlib.dump({'CFBundleName': 'NetMate', 'CFBundleDisplayName': 'NetMate', 'CFBundleIdentifier': 'com.netmate.native', 'CFBundlePackageType': 'APPL', 'NSPrincipalClass': 'NSApplication', 'CFBundleExecutable': 'netmate-ui', 'CFBundleVersion': VERSION, 'CFBundleShortVersionString': VERSION, 'LSMinimumSystemVersion': '12.0', 'NSLocationWhenInUseUsageDescription': '读取 WiFi 名称以应用对应的连接和认证规则', 'NSHighResolutionCapable': True}, file)
             entitlements = ROOT / 'apps/macos/NetMate.entitlements'
@@ -192,20 +197,24 @@ SectionEnd
                 run('codesign', '--force', *sign_flags, *extra, '--sign', identity, file)
             run('codesign', '--force', *sign_flags, '--sign', identity, app)
             run('ditto', '-c', '-k', '--keepParent', app, output / f'NetMate-{VERSION}-macos-{arch}.zip')
-            # 使用全版本 macOS 通用的 hdiutil 创建压缩 DMG。把 Applications
-            # 链接和应用一起放在卷根目录，用户打开 dmg 后可以直接拖拽安装。
+            # 使用 macOS 10.15+ 原生支持的 ULMO (LZMA) 格式创建高压缩率 DMG（最低部署目标为 macOS 12.0）。
+            # 把 Applications 链接和应用一起放在卷根目录，用户打开 dmg 后可以直接拖拽安装。
             (stage / 'Applications').symlink_to('/Applications')
             image = output / f'NetMate-{VERSION}-macos-{arch}.dmg'
             image.unlink(missing_ok=True)
-            run('hdiutil', 'create', '-volname', 'NetMate', '-srcfolder', stage, '-ov', '-format', 'UDZO', image)
+            run('hdiutil', 'create', '-volname', 'NetMate', '-srcfolder', stage, '-ov', '-format', 'ULMO', image)
+    sizes = {}
     for file in sorted(output.glob('*')):
-        if file.is_file():
+        if file.is_file() and file.suffix in ('.deb', '.rpm', '.exe', '.zip', '.dmg', '.apk'):
             size = file.stat().st_size
-            print(f'{file.name}: {size / 1048576:.2f} MiB')
+            sizes[file.name] = size
+            print(f'{file.name}: {size / 1048576:.2f} MiB ({size} bytes)')
             if size > 20 * 1048576:
                 # 更新清单会执行相同的 20 MiB 限制；在创建 release draft 前失败，
                 # 可以指出具体文件名，而不是等到发布后才发现客户端拒绝更新。
                 raise SystemExit(f'Package exceeds 20 MiB budget: {file.name}')
+    if sizes:
+        (output / 'package-sizes.json').write_text(json.dumps(sizes, indent=2, sort_keys=True) + '\n')
 
 if __name__ == '__main__':
     main()

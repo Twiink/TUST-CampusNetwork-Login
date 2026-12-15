@@ -4,7 +4,7 @@
 //! 不会阻塞状态推送。若 socket/pipe 连接失败，客户端会启动同目录的
 //! `netmate-agent --background`，并短暂等待其开始监听。
 
-use netmate_core::{ipc, protocol::*};
+use netmate_ipc::{ipc, protocol::*};
 use serde_json::Value;
 use std::time::Duration;
 pub enum Event {

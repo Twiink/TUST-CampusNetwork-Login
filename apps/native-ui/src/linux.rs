@@ -11,9 +11,8 @@
 
 use crate::client::{self, Event};
 use gtk::{cairo, gio, glib, prelude::*};
-use netmate_core::{
-    journal::LogQuery,
-    model::{Network, WifiRule},
+use netmate_ipc::{
+    dto::{LogQuery, Network, WifiRule},
     protocol::Command,
 };
 use serde_json::{Value, json};
@@ -917,7 +916,7 @@ fn go(state: &Rc<RefCell<Ui>>, page: &str) {
     render(state);
 }
 fn now_ms() -> u64 {
-    netmate_core::model::now()
+    netmate_ipc::now()
 }
 fn remaining(deadline: &Value) -> Option<u64> {
     let deadline = deadline.as_u64()?;
@@ -2440,7 +2439,7 @@ fn same_identity(rule: &Value, ssid: &str, security: Option<&str>, bssid: Option
     if security.is_none() && bssid.is_none() {
         return true;
     }
-    let norm = |s: Option<&str>| s.map(netmate_core::model::security);
+    let norm = |s: Option<&str>| s.map(netmate_ipc::security);
     norm(rule["security"].as_str()) == norm(security)
         && rule["bssid"].as_str().map(str::to_ascii_lowercase) == bssid.map(str::to_ascii_lowercase)
 }
