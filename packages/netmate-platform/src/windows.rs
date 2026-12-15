@@ -533,12 +533,12 @@ mod identity_tests {
             ..Default::default()
         };
         assert_eq!(
-            adapter_info(&vpn, &guid).unwrap().ipv4.as_deref(),
+            adapter_info(&vpn, Some(&guid)).unwrap().ipv4.as_deref(),
             Some("192.168.5.10")
         );
         wifi.FirstUnicastAddress = std::ptr::null_mut();
         vpn.Next = &mut wifi;
-        assert!(adapter_info(&vpn, &guid).unwrap().ipv4.is_none());
+        assert!(adapter_info(&vpn, Some(&guid)).unwrap().ipv4.is_none());
     }
 
     #[test]

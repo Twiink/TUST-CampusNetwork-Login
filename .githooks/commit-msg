@@ -2,7 +2,7 @@
 
 set -eu
 
-ROOT_DIR="$(git rev-parse --show-toplevel)"
+ROOT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 . "$ROOT_DIR/shell/git-hooks/common.sh"
 
 MESSAGE_FILE="${1:?commit message file is required}"

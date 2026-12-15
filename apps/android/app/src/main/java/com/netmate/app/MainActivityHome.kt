@@ -31,7 +31,7 @@ import java.util.UUID
 internal fun MainActivity.home(){
     val root=column()
     homeBody=root.box();homeSignature="";updateStatus()
-    call("snapshot"){status=it as JSONObject;updateStatus()}
+    if(foregroundStarted)call("snapshot"){status=it as JSONObject;updateStatus()}
 }
 internal fun MainActivity.rule(item:JSONObject)=AutoAuthWifiRule(item.str("ssid"),item.optBoolean("requiresAuth"),item.optJSONArray("linkedAccountIds").strings(),"",item.optBoolean("autoConnect"),item.optInt("priority",10),item.str("id"),item.str("security").ifBlank{null},item.str("bssid").ifBlank{null})
 /** Mirrors AutoAuthPolicy rule selection: best identity score, then the lower priority number. */

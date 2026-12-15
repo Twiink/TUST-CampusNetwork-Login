@@ -6,53 +6,145 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import re
 import subprocess
+import threading
 import time
 
 
-def adb(*args):return subprocess.check_output(['adb',*args],text=True,stderr=subprocess.STDOUT)
+def adb(*args):
+    return subprocess.check_output(['adb', *args], text=True, stderr=subprocess.STDOUT)
+
+
 def stop_processes(package):
     # `am start -S` 会把应用重新标记为已停止；随后启动的 UI 会补发一次
     # BOOT_COMPLETED，额外拉起 `:network` 进程执行开机逻辑，污染冷启动样本。
     # 直接停止进程不会制造这层与真实冷启动无关的广播干扰。
-    adb('shell','am','force-stop',package)
-    deadline=time.monotonic()+5
-    while time.monotonic()<deadline:
+    adb('shell', 'am', 'force-stop', package)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         # `pidof` 在某些 Android 版本会把名称截断到 15 个字符；读取完整进程名，
         # 确保 `:network` 也已退出，而不是只测 UI 进程的冷启动。
-        processes=adb('shell','ps','-A','-o','NAME=').splitlines()
-        if {package,f'{package}:network'}.isdisjoint(map(str.strip,processes)):return
+        processes = adb('shell', 'ps', '-A', '-o', 'NAME=').splitlines()
+        if {package, f'{package}:network'}.isdisjoint(map(str.strip, processes)):
+            return
         time.sleep(.05)
     raise RuntimeError('UI or network process is still alive; cold start evidence is invalid')
-def last_draw(package):
-    lines=adb('logcat','-d','-t','1500','-s','ActivityTaskManager:I').splitlines()
-    return next((line for line in reversed(lines)if f'Fully drawn {package}/'in line),None)
+
+
 def millis(text):
-    units={'h':3600000,'m':60000,'s':1000,'ms':1}
-    parts=re.findall(r'(\d+)(ms|h|m|s)',text)
-    if not parts:raise RuntimeError('Unrecognized fully drawn duration')
-    return sum(int(count)*units[unit]for count,unit in parts)
+    units = {'h': 3600000, 'm': 60000, 's': 1000, 'ms': 1}
+    parts = re.findall(r'(\d+)(ms|h|m|s)', text)
+    if not parts:
+        raise RuntimeError('Unrecognized fully drawn duration')
+    return sum(int(count) * units[unit] for count, unit in parts)
+
+
+def drain_queue(items):
+    while True:
+        try:
+            items.get_nowait()
+        except queue.Empty:
+            return
+
+
+def last_draw(package):
+    lines = adb('logcat', '-d', '-t', '1500', '-s', 'ActivityTaskManager:I').splitlines()
+    return next((line for line in reversed(lines) if f'Fully drawn {package}/' in line), None)
+
+
+def start_draw_stream(package):
+    # 单条流式 logcat 替代循环轮询 `adb logcat -d -t 1500`，避免冷启动期间
+    # 每 100 ms 拉起 adbd/logcat 与模拟器争抢 CPU。
+    marker = f'Fully drawn {package}/'
+    events = queue.Queue()
+    process = subprocess.Popen(
+        ['adb', 'logcat', '-T', '1', '-s', 'ActivityTaskManager:I'],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors='replace',
+        bufsize=1,
+    )
+
+    def reader():
+        assert process.stdout is not None
+        for line in process.stdout:
+            if marker in line:
+                events.put(line.rstrip('\r\n'))
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    return process, events
+
+
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--package',default='com.netmate.app');parser.add_argument('--runs',type=int,default=30);parser.add_argument('--apk',type=Path);parser.add_argument('--compilation',choices=['uncontrolled','baseline-profile'],default='uncontrolled');parser.add_argument('--out',type=Path,required=True);args=parser.parse_args()
-    if args.runs<20:raise SystemExit('At least 20 samples are required for P95')
-    times=[]
-    for _ in range(args.runs):
-        previous=last_draw(args.package)
-        stop_processes(args.package)
-        output=adb('shell','am','start','-W','-n',f'{args.package}/.MainActivity')
-        if 'Error:'in output:raise RuntimeError(output)
-        deadline=time.monotonic()+15
-        while time.monotonic()<deadline:
-            current=last_draw(args.package)
-            if current and current!=previous:
-                match=re.search(r'Fully drawn .+: \+([^\s]+)',current)
-                if match:times.append(millis(match[1]));break
-            time.sleep(.1)
-        else:raise RuntimeError('Fully drawn evidence missing; refusing to substitute am start TotalTime')
-    p95=sorted(times)[math.ceil(len(times)*.95)-1]
-    result=dict(package=args.package,os=adb('shell','getprop','ro.build.fingerprint').strip(),emulator=adb('shell','getprop','ro.kernel.qemu').strip()=='1',cpuOnline=adb('shell','cat','/sys/devices/system/cpu/online').strip(),display=adb('shell','wm','size').strip(),sourceRevision=os.environ.get('GITHUB_SHA'),apkSha256=hashlib.file_digest(args.apk.open('rb'),'sha256').hexdigest()if args.apk else None,debugger=False,kind='reportFullyDrawn-after-config-draw',milliseconds=times,p95Milliseconds=p95)
-    result['compilation']=args.compilation
-    args.out.parent.mkdir(parents=True,exist_ok=True);args.out.write_text(json.dumps(result,indent=2)+'\n');print(f'Android startup P95: {p95} ms ({args.compilation})')
-    if p95>1500:raise SystemExit('Android startup budget exceeded')
-if __name__=='__main__':main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--package', default='com.netmate.app')
+    parser.add_argument('--runs', type=int, default=30)
+    parser.add_argument('--apk', type=Path)
+    parser.add_argument('--compilation', choices=['uncontrolled', 'baseline-profile'], default='uncontrolled')
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    if args.runs < 20:
+        raise SystemExit('At least 20 samples are required for P95')
+
+    times = []
+    previous = last_draw(args.package)
+    stream, events = start_draw_stream(args.package)
+    try:
+        for _ in range(args.runs):
+            stop_processes(args.package)
+            drain_queue(events)
+            output = adb('shell', 'am', 'start', '-W', '-n', f'{args.package}/.MainActivity')
+            if 'Error:' in output:
+                raise RuntimeError(output)
+            deadline = time.monotonic() + 15
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError('Fully drawn evidence missing; refusing to substitute am start TotalTime')
+                try:
+                    line = events.get(timeout=remaining)
+                except queue.Empty:
+                    raise RuntimeError('Fully drawn evidence missing; refusing to substitute am start TotalTime')
+                if line == previous:
+                    continue
+                match = re.search(r'Fully drawn .+: \+([^\s]+)', line)
+                if match:
+                    previous = line
+                    times.append(millis(match[1]))
+                    break
+    finally:
+        stream.terminate()
+        try:
+            stream.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            stream.kill()
+            stream.wait()
+
+    p95 = sorted(times)[math.ceil(len(times) * .95) - 1]
+    result = dict(
+        package=args.package,
+        os=adb('shell', 'getprop', 'ro.build.fingerprint').strip(),
+        emulator=adb('shell', 'getprop', 'ro.kernel.qemu').strip() == '1',
+        cpuOnline=adb('shell', 'cat', '/sys/devices/system/cpu/online').strip(),
+        display=adb('shell', 'wm', 'size').strip(),
+        sourceRevision=os.environ.get('GITHUB_SHA'),
+        apkSha256=hashlib.file_digest(args.apk.open('rb'), 'sha256').hexdigest() if args.apk else None,
+        debugger=False,
+        kind='reportFullyDrawn-after-config-draw',
+        milliseconds=times,
+        p95Milliseconds=p95,
+    )
+    result['compilation'] = args.compilation
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(result, indent=2) + '\n')
+    print(f'Android startup P95: {p95} ms ({args.compilation})')
+    if p95 > 1500:
+        raise SystemExit('Android startup budget exceeded')
+
+
+if __name__ == '__main__':
+    main()

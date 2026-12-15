@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     internal var fullyDrawn=false
     /** 首帧之前只做绑定；前台服务在首帧绘制之后才启动，避免拖慢冷启动。 */
     internal var foregroundStarted=false
+    internal var updateChecked=false
     internal var generation=0
     internal val handler=Handler(Looper.getMainLooper())
     internal lateinit var content: FrameLayout
@@ -136,9 +137,7 @@ class MainActivity : Activity() {
                     config=it as JSONObject
                     render()
                     if(!fullyDrawn){fullyDrawn=true;markFullyDrawn()}
-                    if(config.optBoolean("autoUpdate",true)&&BuildConfig.UPDATE_ENDPOINT.isNotEmpty()){
-                        call("update_check",silent=true){val latest=it as JSONObject;if(latest.has("version")){release=latest;updateMessage="新版本 ${latest.str("version")} 可用";renderUpdate()}}
-                    }
+                    else afterFirstFrame()
                 }
             }
         }
@@ -198,21 +197,30 @@ class MainActivity : Activity() {
     // `startForegroundService()` 是同步 Binder 调用，系统在应用 attach 期间会持有
     // ActivityManager 锁；在首帧之前调用会被阻塞一秒以上。这里只绑定配置服务，
     // 前台服务改由 afterFirstFrame() 在首帧之后启动。
-    override fun onStart(){super.onStart();visible=true;generation++;foregroundStarted=false;bound=bindService(Intent(this,NetworkService::class.java),connection,Context.BIND_AUTO_CREATE)}
+    override fun onStart(){super.onStart();visible=true;generation++;foregroundStarted=false;updateChecked=false;bound=bindService(Intent(this,NetworkService::class.java),connection,Context.BIND_AUTO_CREATE)}
     /**
      * 首帧之后才执行这些工作：
      * - 订阅状态快照：收集快照需要多次系统服务 Binder 调用；
+     * - 检查应用更新：避免冷启动首帧前发起网络请求与额外线程竞争；
      * - 启动前台服务：保证认证、网络监听和心跳在界面退到后台后继续运行。
      *
      * 首帧完成或配置超时都会调用，foregroundStarted 保证每次进入前台只启动一次；
      * 后台服务自身也会在已运行时忽略重复的 START 请求。
      */
+    internal fun checkAutoUpdate(){
+        if(updateChecked||!visible)return
+        if(config.optBoolean("autoUpdate",true)&&BuildConfig.UPDATE_ENDPOINT.isNotEmpty()){
+            updateChecked=true
+            call("update_check",silent=true){val latest=it as JSONObject;if(latest.has("version")){release=latest;updateMessage="新版本 ${latest.str("version")} 可用";renderUpdate()}}
+        }
+    }
     internal fun afterFirstFrame(){
         if(!visible)return
         handler.removeCallbacks(foregroundFallback)
-        remote?.subscribe(events)
+        if(fullyDrawn)checkAutoUpdate()
         if(foregroundStarted)return
         foregroundStarted=true
+        remote?.subscribe(events)
         try{startForegroundService(Intent(this,BackgroundService::class.java).setAction(BackgroundService.ACTION_START))}
         catch(e:Exception){foregroundStarted=false;feedback.text="后台服务未启动：${e.message}"}
     }

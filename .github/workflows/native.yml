@@ -38,6 +38,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends git ca-certificates curl build-essential pkg-config libgtk-4-dev libdbus-1-dev python3 python3-gi python3-pyatspi xvfb xauth dbus-x11 rpm network-manager scrot fonts-noto-cjk
       - uses: actions/checkout@v6
+      - name: Mark workspace safe for container Git
+        run: git config --global --add safe.directory "$PWD"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt,clippy
@@ -153,7 +155,10 @@ jobs:
           mkdir -p dist-native
           xcodebuild -project apps/macos/NetMate.xcodeproj -scheme NativeUITests -destination 'platform=macOS' -resultBundlePath dist-native/macos-ui.xcresult test NETMATE_AGENT_BINARY="$PWD/target/ui-test/release/netmate-agent"
       - if: ${{ failure() }}
-        run: xcrun xcresulttool export diagnostics --path dist-native/macos-ui.xcresult --output-path dist-native/macos-diagnostics
+        run: |
+          if [ -e dist-native/macos-ui.xcresult ]; then
+            xcrun xcresulttool export diagnostics --path dist-native/macos-ui.xcresult --output-path dist-native/macos-diagnostics
+          fi
       - name: Import distribution identity
         if: ${{ inputs.release && vars.APPLE_SIGNING_IDENTITY != '' }}
         env:
@@ -236,7 +241,8 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_7
-          ram-size: 2048M
+          cores: 4
+          ram-size: 4096M
           emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim
           script: bash tools/native/android_ci.sh
       - uses: actions/upload-artifact@v7

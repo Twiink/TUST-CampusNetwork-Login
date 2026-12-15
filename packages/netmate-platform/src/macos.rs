@@ -581,13 +581,13 @@ mod tests {
         vpn6.ifa_name = vpn_name.as_ptr().cast_mut();
         vpn6.ifa_addr = (&mut vpn_ipv6 as *mut libc::sockaddr_in6).cast();
         vpn6.ifa_next = &mut vpn;
-        let (ipv4, ipv6, _, _) = interface_addresses(&vpn6, "en1");
+        let (ipv4, ipv6, _, _) = interface_addresses(&vpn6, Some("en1"));
         assert_eq!(ipv4.as_deref(), Some("192.168.5.10"));
         assert!(ipv6.is_none());
         wifi.ifa_addr = std::ptr::null_mut();
         vpn.ifa_next = &mut wifi;
         vpn6.ifa_next = &mut vpn;
-        assert!(interface_addresses(&vpn6, "en1").0.is_none());
+        assert!(interface_addresses(&vpn6, Some("en1")).0.is_none());
     }
 
     #[test]
