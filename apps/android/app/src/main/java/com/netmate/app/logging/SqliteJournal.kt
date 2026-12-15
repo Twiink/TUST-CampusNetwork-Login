@@ -96,7 +96,8 @@ internal class SqliteJournal(context: Context, name: String = "native-logs-v1.db
     fun export(filter: JSONObject, format: String, writer: Writer): Long {
         val query = JSONObject(filter.toString()).apply { remove("cursor"); put("limit", 200) }
         var count = 0L
-        if (format == "json") writer.write("{\"app\":\"NetMate\",\"version\":\"2.0.0\",\"entries\":[") else writer.write("NetMate 2.0.0 / Android ${android.os.Build.VERSION.RELEASE}\n")
+        val version = com.netmate.app.BuildConfig.VERSION_NAME
+        if (format == "json") writer.write("{\"app\":\"NetMate\",\"version\":\"$version\",\"entries\":[") else writer.write("NetMate $version / Android ${android.os.Build.VERSION.RELEASE}\n")
         do {
             val page = page(query, false); val entries = page.getJSONArray("entries")
             for (i in 0 until entries.length()) { val entry = entries.getJSONObject(i); if (format == "json") { if (count > 0) writer.write(","); writer.write(entry.toString()) } else writer.write("${entry.optLong("timestamp")} [${entry.optString("level")}] [${entry.optString("source")}] ${entry.optString("message")} ${entry.optString("data")}\n"); count++ }

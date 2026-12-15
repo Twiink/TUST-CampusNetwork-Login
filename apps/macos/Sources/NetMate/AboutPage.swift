@@ -9,7 +9,7 @@ extension App {
     // 安装动作必须交给后台校验和 OS，不在窗口进程内直接替换 App。
 
     func aboutPage(_ content: NSStackView) {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.0"
         let hero = hstack(36, in: content, fill: true)
         let card = NetMateCardFace(void: false)
         card.translatesAutoresizingMaskIntoConstraints = false
