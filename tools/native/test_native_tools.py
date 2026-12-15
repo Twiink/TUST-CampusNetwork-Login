@@ -17,6 +17,8 @@ if str(TOOLS_DIR) not in sys.path:
 
 import check_budget  # noqa: E402
 import check_windows_imports  # noqa: E402
+import package  # noqa: E402
+import startup_android  # noqa: E402
 
 HAS_CRYPTO = importlib.util.find_spec('cryptography') is not None
 
@@ -217,6 +219,74 @@ class ManifestTests(unittest.TestCase):
                 manifest.generate_manifest(
                     assets, '2.0.0', 'http://example.com/releases', priv_b64, pub_b64
                 )
+
+
+class MacosDmgCommandTests(unittest.TestCase):
+    def test_uses_diskutil_on_macos_26_and_newer(self):
+        cmd = package.macos_dmg_command(Path('/tmp/stage'), Path('/tmp/out.dmg'), mac_version='27.0.1')
+        self.assertEqual(
+            cmd,
+            [
+                'diskutil',
+                'image',
+                'create',
+                'from',
+                '--volumeName',
+                'NetMate',
+                '--format',
+                'UDZO',
+                '/tmp/stage',
+                '/tmp/out.dmg',
+            ],
+        )
+
+    def test_falls_back_to_hdiutil_on_older_macos(self):
+        cmd = package.macos_dmg_command(Path('/tmp/stage'), Path('/tmp/out.dmg'), mac_version='15.4')
+        self.assertEqual(
+            cmd,
+            [
+                'hdiutil',
+                'create',
+                '-volname',
+                'NetMate',
+                '-srcfolder',
+                '/tmp/stage',
+                '-ov',
+                '-format',
+                'ULMO',
+                '/tmp/out.dmg',
+            ],
+        )
+
+
+class AndroidStartupSamplingTests(unittest.TestCase):
+    def test_returns_home_before_force_stop(self):
+        calls = []
+        original_adb = startup_android.adb
+        original_sleep = startup_android.time.sleep
+
+        def fake_adb(*args):
+            calls.append(args)
+            if args[:2] == ('shell', 'ps'):
+                return 'init\nsystem_server\n'
+            return ''
+
+        startup_android.adb = fake_adb
+        startup_android.time.sleep = lambda _seconds: None
+        try:
+            startup_android.stop_processes('com.netmate.app', settle_seconds=0)
+        finally:
+            startup_android.adb = original_adb
+            startup_android.time.sleep = original_sleep
+
+        self.assertEqual(
+            calls,
+            [
+                ('shell', 'input', 'keyevent', 'KEYCODE_HOME'),
+                ('shell', 'am', 'force-stop', 'com.netmate.app'),
+                ('shell', 'ps', '-A', '-o', 'NAME='),
+            ],
+        )
 
 
 if __name__ == '__main__':

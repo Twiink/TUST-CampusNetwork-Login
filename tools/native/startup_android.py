@@ -17,10 +17,12 @@ def adb(*args):
     return subprocess.check_output(['adb', *args], text=True, stderr=subprocess.STDOUT)
 
 
-def stop_processes(package):
-    # `am start -S` 会把应用重新标记为已停止；随后启动的 UI 会补发一次
-    # BOOT_COMPLETED，额外拉起 `:network` 进程执行开机逻辑，污染冷启动样本。
-    # 直接停止进程不会制造这层与真实冷启动无关的广播干扰。
+def stop_processes(package, settle_seconds=0.5):
+    # 先退回桌面再停止进程：直接 force-stop 前台顶层 Activity 会触发 WIN DEATH、
+    # AbsAppSnapshotController 持锁与桌面恢复争抢，把前一次样本的收尾耗时叠进
+    # 下一次冷启动采样。退回桌面并等待窗口切换稳定后再拉起，更贴近真实冷启动。
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    time.sleep(0.3)
     adb('shell', 'am', 'force-stop', package)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
@@ -28,6 +30,8 @@ def stop_processes(package):
         # 确保 `:network` 也已退出，而不是只测 UI 进程的冷启动。
         processes = adb('shell', 'ps', '-A', '-o', 'NAME=').splitlines()
         if {package, f'{package}:network'}.isdisjoint(map(str.strip, processes)):
+            if settle_seconds > 0:
+                time.sleep(settle_seconds)
             return
         time.sleep(.05)
     raise RuntimeError('UI or network process is still alive; cold start evidence is invalid')

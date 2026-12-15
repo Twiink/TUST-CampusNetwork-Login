@@ -32,6 +32,23 @@ def run(*command, cwd=ROOT):
     subprocess.run([str(x) for x in command], cwd=cwd, check=True)
 
 
+def macos_dmg_command(stage: Path, image: Path, mac_version: str | None = None) -> list[str]:
+    """根据宿主 macOS 版本选择 DMG 创建命令。
+
+    macOS 26/27 废弃了 `hdiutil create`，在 CI 的 macOS 27 环境中调用会报
+    `No such file or directory`；改用原生 `diskutil image create from`（UDZO 格式，
+    兼容最低部署目标 macOS 12.0）。旧版 macOS 本地打包仍回退到 `hdiutil create`。
+    """
+    version = platform.mac_ver()[0] if mac_version is None else mac_version
+    try:
+        major = int(version.split('.')[0])
+    except (ValueError, IndexError):
+        major = 0
+    if major >= 26:
+        return ['diskutil', 'image', 'create', 'from', '--volumeName', 'NetMate', '--format', 'UDZO', str(stage), str(image)]
+    return ['hdiutil', 'create', '-volname', 'NetMate', '-srcfolder', str(stage), '-ov', '-format', 'ULMO', str(image)]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--target')
@@ -197,12 +214,11 @@ SectionEnd
                 run('codesign', '--force', *sign_flags, *extra, '--sign', identity, file)
             run('codesign', '--force', *sign_flags, '--sign', identity, app)
             run('ditto', '-c', '-k', '--keepParent', app, output / f'NetMate-{VERSION}-macos-{arch}.zip')
-            # 使用 macOS 10.15+ 原生支持的 ULMO (LZMA) 格式创建高压缩率 DMG（最低部署目标为 macOS 12.0）。
             # 把 Applications 链接和应用一起放在卷根目录，用户打开 dmg 后可以直接拖拽安装。
             (stage / 'Applications').symlink_to('/Applications')
             image = output / f'NetMate-{VERSION}-macos-{arch}.dmg'
             image.unlink(missing_ok=True)
-            run('hdiutil', 'create', '-volname', 'NetMate', '-srcfolder', stage, '-ov', '-format', 'ULMO', image)
+            run(*macos_dmg_command(stage, image))
     sizes = {}
     for file in sorted(output.glob('*')):
         if file.is_file() and file.suffix in ('.deb', '.rpm', '.exe', '.zip', '.dmg', '.apk'):

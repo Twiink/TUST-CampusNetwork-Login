@@ -59,6 +59,12 @@ class MainActivity : Activity() {
     internal var updateChecked=false
     internal var generation=0
     internal val handler=Handler(Looper.getMainLooper())
+    /** 异步主线程 Handler：冷启动阶段绕过首帧 Traversal Sync Barrier，让配置返回和首帧渲染落在同一帧内。 */
+    internal val asyncHandler=Handler.createAsync(Looper.getMainLooper())
+    internal val bindExecutor=java.util.concurrent.Executor{asyncHandler.post(it)}
+    internal var awaitingInitialConfig=false
+    internal var initialPreDraw:ViewTreeObserver.OnPreDrawListener?=null
+    internal val initialPreDrawTimeout=Runnable{if(awaitingInitialConfig){releaseInitialPreDraw();content.invalidate()}}
     internal lateinit var content: FrameLayout
     internal lateinit var feedback: TextView
     internal var activeDialog: Dialog? = null
@@ -133,15 +139,16 @@ class MainActivity : Activity() {
                 // 配置请求迟迟不回来时没有首帧可等，用超时兜底恢复前台服务，
                 // 否则一次临时的 Binder 失败会让自动认证在界面打开后仍然停止。
                 handler.postDelayed(foregroundFallback,5000)
-                call("config"){
+                call("config",urgent=!fullyDrawn,failed={releaseInitialPreDraw()}){
                     config=it as JSONObject
                     render()
+                    releaseInitialPreDraw()
                     if(!fullyDrawn){fullyDrawn=true;markFullyDrawn()}
                     else afterFirstFrame()
                 }
             }
         }
-        override fun onServiceDisconnected(name:ComponentName){remote=null;feedback.text="后台连接已断开，请重新打开应用"}
+        override fun onServiceDisconnected(name:ComponentName){releaseInitialPreDraw();remote=null;feedback.text="后台连接已断开，请重新打开应用"}
     }
     override fun onCreate(state:Bundle?){
         setTheme(if(darkMode)R.style.NetMateDark else R.style.NetMateLight);super.onCreate(state);page=state?.getString("page") ?: "运行状态";setContentView(R.layout.activity_main)
@@ -182,14 +189,50 @@ class MainActivity : Activity() {
             },LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(4);marginEnd=dp(4)})
         }
     }
+    /**
+     * 冷启动首帧尚未绘制时，短暂延后首次软件光栅化，等待 `:network` 返回首屏配置。
+     * 配合 `bindExecutor` 与 `asyncHandler` 绕过 Traversal Sync Barrier，可把配置渲染合并进
+     * 首帧（1 次完整绘制），避免先画空内容再等动画帧和重绘。超时后自动放行，绝不阻塞界面。
+     */
+    internal fun installInitialPreDraw(){
+        if(fullyDrawn||initialPreDraw!=null)return
+        awaitingInitialConfig=true
+        val deadline=SystemClock.uptimeMillis()+300L
+        val listener=object:ViewTreeObserver.OnPreDrawListener{
+            override fun onPreDraw():Boolean{
+                if(!awaitingInitialConfig||!visible||SystemClock.uptimeMillis()>=deadline){
+                    releaseInitialPreDraw()
+                    return true
+                }
+                return false
+            }
+        }
+        initialPreDraw=listener
+        content.viewTreeObserver.addOnPreDrawListener(listener)
+        asyncHandler.postDelayed(initialPreDrawTimeout,300L)
+    }
+    internal fun releaseInitialPreDraw(){
+        awaitingInitialConfig=false
+        asyncHandler.removeCallbacks(initialPreDrawTimeout)
+        val listener=initialPreDraw ?: return
+        initialPreDraw=null
+        val observer=content.viewTreeObserver
+        if(observer.isAlive)observer.removeOnPreDrawListener(listener)
+    }
     internal fun markFullyDrawn(){
         val listener=object:ViewTreeObserver.OnDrawListener{
             var sent=false
             override fun onDraw(){
                 if(sent)return
                 sent=true
-                // 等这一帧真正绘制完，再启动快照订阅和前台服务，两者都不再挡住首帧。
-                content.post{content.viewTreeObserver.removeOnDrawListener(this);if(visible){reportFullyDrawn();handler.post{if(visible)afterFirstFrame()}}}
+                // 等这一帧真正绘制完再上报 reportFullyDrawn；通过 asyncHandler 投递，
+                // 避免紧随其后的动画帧 sync barrier 把上报延迟到下一帧。
+                // 快照订阅和前台服务留在普通 handler 之后执行，不挡住首帧收尾。
+                asyncHandler.post{
+                    val observer=content.viewTreeObserver
+                    if(observer.isAlive)observer.removeOnDrawListener(this)
+                    if(visible){reportFullyDrawn();handler.post{if(visible)afterFirstFrame()}}
+                }
             }
         }
         content.viewTreeObserver.addOnDrawListener(listener);content.invalidate()
@@ -197,7 +240,12 @@ class MainActivity : Activity() {
     // `startForegroundService()` 是同步 Binder 调用，系统在应用 attach 期间会持有
     // ActivityManager 锁；在首帧之前调用会被阻塞一秒以上。这里只绑定配置服务，
     // 前台服务改由 afterFirstFrame() 在首帧之后启动。
-    override fun onStart(){super.onStart();visible=true;generation++;foregroundStarted=false;updateChecked=false;bound=bindService(Intent(this,NetworkService::class.java),connection,Context.BIND_AUTO_CREATE)}
+    override fun onStart(){
+        super.onStart();visible=true;generation++;foregroundStarted=false;updateChecked=false
+        if(!fullyDrawn)installInitialPreDraw()
+        bound=bindService(Intent(this,NetworkService::class.java),Context.BIND_AUTO_CREATE,bindExecutor,connection)
+        if(!bound)releaseInitialPreDraw()
+    }
     /**
      * 首帧之后才执行这些工作：
      * - 订阅状态快照：收集快照需要多次系统服务 Binder 调用；
@@ -232,18 +280,20 @@ class MainActivity : Activity() {
         // connection goes away; the service applies them even though no reply is shown.
         debounces.values.toList().forEach{handler.removeCallbacks(it);it.run()};debounces.clear()
         flushOnLeave()
-        visible=false;generation++;foregroundStarted=false;handler.removeCallbacksAndMessages(null)
+        releaseInitialPreDraw()
+        visible=false;generation++;foregroundStarted=false;handler.removeCallbacksAndMessages(null);asyncHandler.removeCallbacksAndMessages(null)
         runCatching{remote?.unsubscribe(events)};if(bound)unbindService(connection);bound=false;remote=null
         clearPage();saving=false;inFlight=null;pending.clear();pendingRefresh=false;debounces.clear();scanning=false;updateBusy=false
         logAdapter?.items=emptyList();logAdapter=null;config=JSONObject();status=JSONObject();content.removeAllViews();super.onStop()
     }
-    internal fun call(op:String,args:JSONObject=JSONObject(),silent:Boolean=false,failed:(String)->Unit={},done:(Any)->Unit={}){
+    internal fun call(op:String,args:JSONObject=JSONObject(),silent:Boolean=false,urgent:Boolean=false,failed:(String)->Unit={},done:(Any)->Unit={}){
         val service=remote ?: return
         val token=generation
+        val dispatch:(Runnable)->Unit=if(urgent) asyncHandler::post else ::runOnUiThread
         service.request(JSONObject().put("version",1).put("op",op).put("args",args).toString(),object:IResult.Stub(){
             override fun complete(response:String){
-                runOnUiThread{
-                    if(!visible||token!=generation)return@runOnUiThread
+                dispatch(Runnable{
+                    if(!visible||token!=generation)return@Runnable
                     val reply=JSONObject(response)
                     if(reply.has("error")){
                         val message=reply.optString("error")
@@ -254,7 +304,7 @@ class MainActivity : Activity() {
                         done(reply.opt("result") ?: JSONObject.NULL)
                         if(op=="login"||op=="logout")call("config",silent=true){config=it as JSONObject;updateStatus()}
                     }
-                }
+                })
             }
         })
     }
