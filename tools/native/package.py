@@ -65,28 +65,66 @@ def main():
                 shutil.copy2(binary / name, lib / name)
             launch = stage / 'usr/bin'; launch.mkdir(parents=True)
             (launch / 'netmate').symlink_to('../lib/netmate-native/netmate-ui')
+            (launch / 'netmate-agent').symlink_to('../lib/netmate-native/netmate-agent')
             applications = stage / 'usr/share/applications'; applications.mkdir(parents=True)
-            (applications / 'netmate.desktop').write_text('[Desktop Entry]\nType=Application\nName=NetMate\nExec=/usr/lib/netmate-native/netmate-ui\nIcon=network-wireless\nCategories=Network;\nStartupNotify=true\n')
+            (applications / 'com.netmate.native.ui.desktop').write_text(
+                '[Desktop Entry]\n'
+                'Type=Application\n'
+                'Name=NetMate\n'
+                'Exec=/usr/lib/netmate-native/netmate-ui\n'
+                'Icon=network-wireless\n'
+                'Categories=Network;\n'
+                'StartupNotify=true\n'
+                'StartupWMClass=com.netmate.native.ui\n'
+            )
             if kind == 'deb':
                 control = stage / 'DEBIAN'; control.mkdir()
-                (control / 'control').write_text(f'Package: netmate-native\nVersion: {VERSION}\nArchitecture: {"arm64" if arch == "arm64" else "amd64"}\nMaintainer: Twiink <Twiink@users.noreply.github.com>\nDepends: libgtk-4-1 (>= 4.10), libdbus-1-3, network-manager, xdg-utils\nSection: net\nPriority: optional\nDescription: NetMate native WiFi and campus authentication manager\n')
+                (control / 'control').write_text(
+                    f'Package: netmate-native\n'
+                    f'Version: {VERSION}\n'
+                    f'Architecture: {"arm64" if arch == "arm64" else "amd64"}\n'
+                    f'Maintainer: Twiink <Twiink@users.noreply.github.com>\n'
+                    f'Depends: libgtk-4-1 (>= 4.10), libdbus-1-3, network-manager, xdg-utils\n'
+                    f'Recommends: gnome-keyring | org.freedesktop.secrets\n'
+                    f'Section: net\n'
+                    f'Priority: optional\n'
+                    f'Description: NetMate native WiFi and campus authentication manager\n'
+                )
+                prerm = control / 'prerm'
+                prerm.write_text('#!/bin/sh\nset -e\npkill -x netmate-ui 2>/dev/null || true\npkill -x netmate-agent 2>/dev/null || true\nexit 0\n')
+                prerm.chmod(0o755)
                 run('dpkg-deb', '--root-owner-group', '--build', stage, output / f'NetMate-{VERSION}-linux-{arch}.deb')
             else:
                 top = stage / 'rpmbuild'
                 for name in ('BUILD', 'BUILDROOT', 'RPMS', 'SOURCES', 'SPECS', 'SRPMS'):
                     (top / name).mkdir(parents=True)
                 spec = top / 'SPECS/netmate.spec'
-                spec.write_text(f'Name: netmate-native\nVersion: {VERSION}\nRelease: 1\nSummary: Native WiFi and campus authentication manager\nLicense: ISC\nRequires: gtk4 >= 4.10, NetworkManager, xdg-utils\n\n%description\nNetMate native desktop application.\n\n%install\nmkdir -p %{{buildroot}}/usr\ncp -a "{stage}/usr/." %{{buildroot}}/usr/\n\n%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/share/applications/netmate.desktop\n')
+                spec.write_text(
+                    f'%define debug_package %{{nil}}\n'
+                    f'Name: netmate-native\n'
+                    f'Version: {VERSION}\n'
+                    f'Release: 1\n'
+                    f'Summary: Native WiFi and campus authentication manager\n'
+                    f'License: ISC\n'
+                    f'Requires: gtk4 >= 4.10, dbus-libs, NetworkManager, xdg-utils\n'
+                    f'Recommends: gnome-keyring\n\n'
+                    f'%description\nNetMate native desktop application.\n\n'
+                    f'%install\nmkdir -p %{{buildroot}}/usr\ncp -a "{stage}/usr/." %{{buildroot}}/usr/\n\n'
+                    f'%preun\npkill -x netmate-ui 2>/dev/null || true\npkill -x netmate-agent 2>/dev/null || true\n\n'
+                    f'%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/bin/netmate-agent\n/usr/share/applications/com.netmate.native.ui.desktop\n'
+                )
                 run('rpmbuild', '--define', f'_topdir {top}', '-bb', spec)
                 for file in (top / 'RPMS').rglob('*.rpm'):
-                    shutil.copy2(file, output / f'NetMate-{VERSION}-linux-{arch}.rpm')
+                    if not file.name.endswith('.src.rpm'):
+                        shutil.copy2(file, output / f'NetMate-{VERSION}-linux-{arch}.rpm')
         elif kind == 'exe':
             # NSIS 安装器刻意采用当前用户级安装：不请求管理员权限，也不写
-            # HKCU 以外的全局注册表。这样普通用户可直接安装，卸载器只需清理
-            # 自己的目录、开始菜单项和登录启动值。
+            # HKCU 以外的全局注册表。安装与卸载前均先停止运行中的进程，避免
+            # 升级覆盖报文件占用或卸载残留后台；同时写入标准 HKCU ARP 卸载项。
             for name in ('netmate-agent.exe', 'netmate-ui.exe'):
                 shutil.copy2(binary / name, stage / name)
             installer = stage / 'installer.nsi'
+            uninstall_key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\NetMate'
             installer.write_text(f'''Unicode true
 Name "NetMate"
 OutFile "{output / f'NetMate-{VERSION}-windows-{arch}.exe'}"
@@ -95,15 +133,35 @@ RequestExecutionLevel user
 Page directory
 Page instfiles
 Section
+IfFileExists "$INSTDIR\\netmate-agent.exe" 0 +3
+  nsExec::ExecToLog '"$INSTDIR\\netmate-agent.exe" --request {{"op":"quit"}}'
+  Sleep 800
+nsExec::ExecToLog 'taskkill /F /IM netmate-ui.exe'
+nsExec::ExecToLog 'taskkill /F /IM netmate-agent.exe'
+Sleep 300
 SetOutPath "$INSTDIR"
 File "{stage / 'netmate-agent.exe'}"
 File "{stage / 'netmate-ui.exe'}"
 CreateShortcut "$SMPROGRAMS\\NetMate.lnk" "$INSTDIR\\netmate-ui.exe"
 WriteUninstaller "$INSTDIR\\Uninstall.exe"
+WriteRegStr HKCU "{uninstall_key}" "DisplayName" "NetMate"
+WriteRegStr HKCU "{uninstall_key}" "DisplayVersion" "{VERSION}"
+WriteRegStr HKCU "{uninstall_key}" "Publisher" "NetMate"
+WriteRegStr HKCU "{uninstall_key}" "InstallLocation" "$INSTDIR"
+WriteRegStr HKCU "{uninstall_key}" "UninstallString" '"$INSTDIR\\Uninstall.exe"'
+WriteRegDWORD HKCU "{uninstall_key}" "NoModify" 1
+WriteRegDWORD HKCU "{uninstall_key}" "NoRepair" 1
 SectionEnd
 Section "Uninstall"
+IfFileExists "$INSTDIR\\netmate-agent.exe" 0 +3
+  nsExec::ExecToLog '"$INSTDIR\\netmate-agent.exe" --request {{"op":"quit"}}'
+  Sleep 800
+nsExec::ExecToLog 'taskkill /F /IM netmate-ui.exe'
+nsExec::ExecToLog 'taskkill /F /IM netmate-agent.exe'
+Sleep 300
 Delete "$SMPROGRAMS\\NetMate.lnk"
 DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "NetMateNative"
+DeleteRegKey HKCU "{uninstall_key}"
 Delete "$INSTDIR\\netmate-ui.exe"
 Delete "$INSTDIR\\netmate-agent.exe"
 Delete "$INSTDIR\\Uninstall.exe"
@@ -114,24 +172,25 @@ SectionEnd
             run(makensis, installer)
         else:
             # App bundle 内包含三个可执行文件：Rust 后台、AppKit 主窗口和
-            # 菜单栏宿主。后台负责认证，两个 Swift 进程分别负责窗口与系统事件；
-            # 受限的 WiFi entitlement 只能授予真正需要 CoreWLAN 的 netmate-host，
-            # 且必须使用正式签名身份，不能附加到 ad-hoc 签名上。
+            # 菜单栏宿主。正式签名时内外层均保留 Hardened Runtime 与时间戳，
+            # 先签内层 helper 再签整个 .app bundle，避免外层重签覆盖内层签名。
             import plistlib
             app = stage / 'NetMate.app'; executables = app / 'Contents/MacOS'; executables.mkdir(parents=True)
             shutil.copy2(binary / 'netmate-agent', executables / 'netmate-agent')
             for name in ('netmate-ui', 'netmate-host'):
                 shutil.copy2(ROOT / 'apps/macos/.build/release' / name, executables / name)
             with (app / 'Contents/Info.plist').open('wb') as file:
-                plistlib.dump({'CFBundleName': 'NetMate', 'CFBundleDisplayName': 'NetMate', 'CFBundleIdentifier': 'com.netmate.native', 'CFBundlePackageType': 'APPL', 'CFBundleExecutable': 'netmate-ui', 'CFBundleVersion': VERSION, 'CFBundleShortVersionString': VERSION, 'LSMinimumSystemVersion': '12.0', 'NSLocationWhenInUseUsageDescription': '读取 WiFi 名称以应用对应的连接和认证规则', 'NSHighResolutionCapable': True}, file)
+                plistlib.dump({'CFBundleName': 'NetMate', 'CFBundleDisplayName': 'NetMate', 'CFBundleIdentifier': 'com.netmate.native', 'CFBundlePackageType': 'APPL', 'NSPrincipalClass': 'NSApplication', 'CFBundleExecutable': 'netmate-ui', 'CFBundleVersion': VERSION, 'CFBundleShortVersionString': VERSION, 'LSMinimumSystemVersion': '12.0', 'NSLocationWhenInUseUsageDescription': '读取 WiFi 名称以应用对应的连接和认证规则', 'NSHighResolutionCapable': True}, file)
             entitlements = ROOT / 'apps/macos/NetMate.entitlements'
             identity = os.environ.get('APPLE_SIGNING_IDENTITY', '-')
-            for file in executables.iterdir():
+            sign_flags = ['--options', 'runtime', '--timestamp'] if identity != '-' else ['--options', 'runtime']
+            for name in ('netmate-agent', 'netmate-host'):
+                file = executables / name
                 # WiFi 事件权限只属于已签名的 CoreWLAN 宿主。ad-hoc 签名无法
                 # 承载受限 entitlement，附加后会破坏签名或导致启动被系统拒绝。
-                flags = ['--entitlements', entitlements] if file.name == 'netmate-host' and identity != '-' else []
-                run('codesign', '--force', '--options', 'runtime', *flags, '--sign', identity, file)
-            run('codesign', '--force', '--sign', identity, app)
+                extra = ['--entitlements', entitlements] if name == 'netmate-host' and identity != '-' else []
+                run('codesign', '--force', *sign_flags, *extra, '--sign', identity, file)
+            run('codesign', '--force', *sign_flags, '--sign', identity, app)
             run('ditto', '-c', '-k', '--keepParent', app, output / f'NetMate-{VERSION}-macos-{arch}.zip')
             # 使用全版本 macOS 通用的 hdiutil 创建压缩 DMG。把 Applications
             # 链接和应用一起放在卷根目录，用户打开 dmg 后可以直接拖拽安装。

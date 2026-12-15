@@ -36,6 +36,10 @@ impl Platform {
         std::fs::create_dir_all(&dir)?;
         let file = dir.join("com.netmate.native.plist");
         if !enabled {
+            let uid = unsafe { libc::geteuid() };
+            let _ = std::process::Command::new("/bin/launchctl")
+                .args(["bootout", &format!("gui/{uid}/com.netmate.native")])
+                .status();
             if file.exists() {
                 std::fs::remove_file(file)?
             }

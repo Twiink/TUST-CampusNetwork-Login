@@ -99,12 +99,13 @@ impl Release {
 
     /// 下载到 `.partial` 文件，校验通过后再原子改名为正式文件。
     ///
-    /// 下载失败会删除临时文件，避免下次误用半成品。流式写入时持续检查声明
-    /// 长度，服务器无法借分块传输发送超过签名元数据允许的字节数。
+    /// 下载失败会删除临时文件，避免下次误用半成品。流式写入在阻塞线程中执行，
+    /// 避免阻塞单线程 Tokio 运行时；同时校验重定向后的最终 URL 仍为 HTTPS。
     pub async fn download(&self, path: &Path, progress: impl Fn(u64)) -> Result<()> {
         let temp = path.with_extension("partial");
         let result = async {
             let client = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
                 .redirect(reqwest::redirect::Policy::limited(5))
                 .build()?;
             let mut response = client
@@ -115,23 +116,49 @@ impl Release {
                 .map_err(|_| anyhow::anyhow!("更新下载失败"))?
                 .error_for_status()
                 .map_err(|_| anyhow::anyhow!("更新服务器返回错误"))?;
-            let mut file = std::fs::File::create(&temp)?;
-            let mut received = 0;
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| anyhow::anyhow!("更新下载中断"))?
+            if response.url().scheme() != "https" {
+                bail!("更新重定向目标必须使用 HTTPS")
+            }
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+            let write_temp = temp.clone();
+            let writer = tokio::task::spawn_blocking(move || -> Result<()> {
+                let mut file = std::fs::File::create(&write_temp)?;
+                while let Some(chunk) = rx.blocking_recv() {
+                    file.write_all(&chunk)?;
+                }
+                file.sync_all()?;
+                Ok(())
+            });
+            let mut received = 0u64;
+            while let Some(chunk) =
+                tokio::time::timeout(std::time::Duration::from_secs(30), response.chunk())
+                    .await
+                    .map_err(|_| anyhow::anyhow!("更新下载超时"))?
+                    .map_err(|_| anyhow::anyhow!("更新下载中断"))?
             {
                 received += chunk.len() as u64;
                 if received > self.length {
                     bail!("更新文件超过声明长度")
                 }
-                file.write_all(&chunk)?;
+                tx.send(chunk.to_vec())
+                    .await
+                    .map_err(|_| anyhow::anyhow!("更新写入失败"))?;
                 progress(received);
             }
-            file.sync_all()?;
-            self.verify_file(&temp)?;
-            std::fs::rename(&temp, path)?;
+            drop(tx);
+            writer
+                .await
+                .map_err(|_| anyhow::anyhow!("更新写入任务中断"))??;
+            let verify_release = self.clone();
+            let verify_temp = temp.clone();
+            let final_path = path.to_path_buf();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                verify_release.verify_file(&verify_temp)?;
+                std::fs::rename(&verify_temp, &final_path)?;
+                Ok(())
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("更新校验任务中断"))??;
             Ok(())
         }
         .await;
@@ -177,26 +204,76 @@ pub async fn check() -> Result<Option<Release>> {
         bytes.extend_from_slice(&b)
     }
     let releases: Vec<Release> = serde_json::from_slice(&bytes)?;
+    let linux_ext = if cfg!(target_os = "linux") {
+        Some(linux_package_extension())
+    } else {
+        None
+    };
     let release = releases
         .into_iter()
         .filter(|r| {
             r.platform == std::env::consts::OS
                 && r.arch == std::env::consts::ARCH
                 && version(&r.version) > version(env!("CARGO_PKG_VERSION"))
-                && (!cfg!(target_os = "linux")
-                    || r.url.split('?').next().unwrap_or("").ends_with(
-                        if std::path::Path::new("/usr/bin/dpkg").exists() {
-                            ".deb"
-                        } else {
-                            ".rpm"
-                        },
-                    ))
+                && linux_ext.is_none_or(|ext| r.url.split('?').next().unwrap_or("").ends_with(ext))
         })
         .max_by_key(|r| version(&r.version));
     if let Some(r) = &release {
         r.verify(key)?;
     }
     Ok(release)
+}
+
+fn package_ext_from_os_release(content: &str) -> Option<&'static str> {
+    let mut ids = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let value = trimmed
+            .strip_prefix("ID=")
+            .or_else(|| trimmed.strip_prefix("ID_LIKE="));
+        if let Some(raw) = value {
+            let clean = raw.trim_matches(['"', '\'']);
+            ids.extend(clean.split_whitespace().map(str::to_ascii_lowercase));
+        }
+    }
+    if ids.iter().any(|id| {
+        matches!(
+            id.as_str(),
+            "debian" | "ubuntu" | "linuxmint" | "pop" | "kali" | "deepin"
+        )
+    }) {
+        return Some(".deb");
+    }
+    if ids.iter().any(|id| {
+        matches!(
+            id.as_str(),
+            "fedora"
+                | "rhel"
+                | "centos"
+                | "rocky"
+                | "almalinux"
+                | "suse"
+                | "opensuse"
+                | "opensuse-tumbleweed"
+                | "opensuse-leap"
+        )
+    }) {
+        return Some(".rpm");
+    }
+    None
+}
+
+fn linux_package_extension() -> &'static str {
+    if let Ok(content) = std::fs::read_to_string("/etc/os-release")
+        && let Some(ext) = package_ext_from_os_release(&content)
+    {
+        return ext;
+    }
+    if std::path::Path::new("/usr/bin/dpkg").exists() {
+        ".deb"
+    } else {
+        ".rpm"
+    }
 }
 
 /// 解析 `major.minor.patch` 形式的版本号，并允许带前导 `v`。
@@ -247,5 +324,22 @@ mod tests {
         assert!(release.verify(&public).is_err());
         std::fs::write(&file, b"modified bytes!").unwrap();
         assert!(release.verify_file(&file).is_err());
+    }
+
+    #[test]
+    fn detects_linux_package_format_from_os_release() {
+        assert_eq!(
+            package_ext_from_os_release("ID=ubuntu\nID_LIKE=debian\n"),
+            Some(".deb")
+        );
+        assert_eq!(
+            package_ext_from_os_release("ID=fedora\nVERSION_ID=41\n"),
+            Some(".rpm")
+        );
+        assert_eq!(
+            package_ext_from_os_release("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n"),
+            Some(".rpm")
+        );
+        assert_eq!(package_ext_from_os_release("ID=arch\n"), None);
     }
 }

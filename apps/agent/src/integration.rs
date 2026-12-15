@@ -31,14 +31,39 @@ pub fn install(path: &Path, release: &Release) -> Result<()> {
     let _ = release;
     #[cfg(target_os = "linux")]
     {
-        let manager = if path.extension().is_some_and(|s| s == "rpm") {
-            "/usr/bin/dnf"
+        use std::os::unix::fs::PermissionsExt;
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .filter(|s| matches!(*s, "deb" | "rpm"))
+            .unwrap_or("deb");
+        // 将安装包复制到全局可读临时文件，避免 apt-get 的 `_apt` 沙箱用户无法读取
+        // 权限为 0700 的用户数据目录中的安装包。
+        let staged =
+            std::env::temp_dir().join(format!("netmate-update-{}.{ext}", std::process::id()));
+        std::fs::copy(path, &staged)?;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o644))?;
+
+        let (manager, args): (&str, &[&str]) = if ext == "rpm" {
+            if Path::new("/usr/bin/dnf").exists() {
+                ("/usr/bin/dnf", &["install", "-y"])
+            } else if Path::new("/usr/bin/zypper").exists() {
+                (
+                    "/usr/bin/zypper",
+                    &["--non-interactive", "install", "--allow-unsigned-rpm"],
+                )
+            } else if Path::new("/usr/bin/rpm").exists() {
+                ("/usr/bin/rpm", &["-Uvh"])
+            } else {
+                anyhow::bail!("未找到可用的 RPM 包管理器（dnf/zypper/rpm）")
+            }
         } else {
-            "/usr/bin/apt-get"
+            ("/usr/bin/apt-get", &["install", "-y"])
         };
         std::process::Command::new("pkexec")
-            .args([manager, "install", "-y"])
-            .arg(path)
+            .arg(manager)
+            .args(args)
+            .arg(&staged)
             .spawn()?;
     }
     #[cfg(target_os = "windows")]
@@ -62,26 +87,22 @@ pub fn install(path: &Path, release: &Release) -> Result<()> {
 /// 校验签名压缩包和解压后的 bundle，然后替换已安装的 `.app`。
 ///
 /// 调用方会先让主应用退出，再启动本辅助进程。旧 bundle 先重命名成同级备份，
-/// 最终 rename 失败时再恢复；只支持位于 `.app` bundle 内的安装形态，
-/// 避免误替换开发目录或其他可执行文件。
+/// 最终 rename 失败时再恢复并重新拉起旧版应用；完成后清理临时暂存目录、备份和
+/// 更新元数据，避免残留垃圾目录。
 pub fn apply_update(args: &[String]) -> Result<()> {
     let archive = std::path::PathBuf::from(
         args.get(2)
             .ok_or_else(|| anyhow::anyhow!("missing archive"))?,
     );
-    let manifest = args
-        .get(3)
-        .ok_or_else(|| anyhow::anyhow!("missing release metadata"))?;
+    let manifest = std::path::PathBuf::from(
+        args.get(3)
+            .ok_or_else(|| anyhow::anyhow!("missing release metadata"))?,
+    );
     let parent: u32 = args
         .get(4)
         .ok_or_else(|| anyhow::anyhow!("missing parent"))?
         .parse()?;
-    let release: Release = serde_json::from_slice(&std::fs::read(manifest)?)?;
-    release.verify(
-        option_env!("NETMATE_UPDATE_PUBLIC_KEY")
-            .ok_or_else(|| anyhow::anyhow!("更新公钥未配置"))?,
-    )?;
-    release.verify_file(&archive)?;
+
     let current = std::env::current_exe()?;
     let target = current
         .ancestors()
@@ -90,56 +111,100 @@ pub fn apply_update(args: &[String]) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("更新仅支持已安装应用包"))?
         .to_path_buf();
     let stage = target.with_file_name(format!(".netmate-update-{}", std::process::id()));
-    std::fs::create_dir(&stage)?;
-    let extracted = stage.join("NetMate.app");
-    let extract = std::process::Command::new("/usr/bin/ditto")
-        .args(["-x", "-k"])
-        .arg(&archive)
-        .arg(&stage)
-        .status()?;
-    if !extract.success() {
-        anyhow::bail!("更新包解压失败")
-    }
-    if !std::process::Command::new("/usr/bin/codesign")
-        .args(["--verify", "--deep", "--strict"])
-        .arg(&extracted)
-        .status()?
-        .success()
-    {
-        anyhow::bail!("macOS 应用签名无效")
-    }
-    let info = std::process::Command::new("/usr/bin/plutil")
-        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
-        .arg(extracted.join("Contents/Info.plist"))
-        .output()?;
-    if !info.status.success()
-        || String::from_utf8_lossy(&info.stdout).trim() != "com.netmate.native"
-    {
-        anyhow::bail!("更新应用标识不匹配")
-    }
-    for _ in 0..100 {
-        if unsafe { libc::kill(parent as i32, 0) } != 0 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    if unsafe { libc::kill(parent as i32, 0) } == 0 {
-        anyhow::bail!("请先退出正在运行的 NetMate")
-    }
     let backup = target.with_file_name(".NetMate.previous.app");
-    if backup.exists() {
-        std::fs::remove_dir_all(&backup)?;
+
+    struct Cleanup {
+        stage: std::path::PathBuf,
+        manifest: std::path::PathBuf,
     }
-    std::fs::rename(&target, &backup)
-        .map_err(|_| anyhow::anyhow!("应用目录不可写，请通过 Finder 将新版应用放入安装目录"))?;
-    if let Err(error) = std::fs::rename(&extracted, &target) {
-        let _ = std::fs::rename(&backup, &target);
-        return Err(error.into());
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.stage);
+            let _ = std::fs::remove_file(&self.manifest);
+        }
     }
-    std::process::Command::new("/usr/bin/open")
-        .arg(&target)
-        .spawn()?;
-    let _ = std::fs::remove_dir_all(&stage);
-    let _ = std::fs::remove_file(archive);
-    Ok(())
+    let _cleanup = Cleanup {
+        stage: stage.clone(),
+        manifest: manifest.clone(),
+    };
+
+    let apply = || -> Result<()> {
+        let release: Release = serde_json::from_slice(&std::fs::read(&manifest)?)?;
+        release.verify(
+            option_env!("NETMATE_UPDATE_PUBLIC_KEY")
+                .ok_or_else(|| anyhow::anyhow!("更新公钥未配置"))?,
+        )?;
+        release.verify_file(&archive)?;
+        std::fs::create_dir(&stage)
+            .map_err(|_| anyhow::anyhow!("应用目录不可写，请通过 Finder 将新版应用放入安装目录"))?;
+        let extracted = stage.join("NetMate.app");
+        let extract = std::process::Command::new("/usr/bin/ditto")
+            .args(["-x", "-k"])
+            .arg(&archive)
+            .arg(&stage)
+            .status()?;
+        if !extract.success() {
+            anyhow::bail!("更新包解压失败")
+        }
+        // 校验外层 bundle 及全部内置可执行文件签名（避免依赖已弃用的 `--deep`）。
+        let macos_dir = extracted.join("Contents/MacOS");
+        for binary in ["netmate-agent", "netmate-host", "netmate-ui"] {
+            let path = macos_dir.join(binary);
+            if !std::process::Command::new("/usr/bin/codesign")
+                .args(["--verify", "--strict"])
+                .arg(&path)
+                .status()?
+                .success()
+            {
+                anyhow::bail!("macOS 内置组件签名无效")
+            }
+        }
+        if !std::process::Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict"])
+            .arg(&extracted)
+            .status()?
+            .success()
+        {
+            anyhow::bail!("macOS 应用签名无效")
+        }
+        let info = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+            .arg(extracted.join("Contents/Info.plist"))
+            .output()?;
+        if !info.status.success()
+            || String::from_utf8_lossy(&info.stdout).trim() != "com.netmate.native"
+        {
+            anyhow::bail!("更新应用标识不匹配")
+        }
+        for _ in 0..100 {
+            if unsafe { libc::kill(parent as i32, 0) } != 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if unsafe { libc::kill(parent as i32, 0) } == 0 {
+            anyhow::bail!("请先退出正在运行的 NetMate")
+        }
+        if backup.exists() {
+            std::fs::remove_dir_all(&backup)?;
+        }
+        std::fs::rename(&target, &backup)
+            .map_err(|_| anyhow::anyhow!("应用目录不可写，请通过 Finder 将新版应用放入安装目录"))?;
+        if let Err(error) = std::fs::rename(&extracted, &target) {
+            let _ = std::fs::rename(&backup, &target);
+            return Err(error.into());
+        }
+        let _ = std::fs::remove_dir_all(&backup);
+        let _ = std::fs::remove_file(&archive);
+        Ok(())
+    };
+
+    let result = apply();
+    // 无论升级成功还是失败，只要旧进程已经退出且目标 bundle 存在，都重新拉起应用避免用户失联。
+    if target.exists() && (result.is_ok() || unsafe { libc::kill(parent as i32, 0) } != 0) {
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg(&target)
+            .spawn();
+    }
+    result
 }

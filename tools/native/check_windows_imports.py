@@ -21,9 +21,12 @@ def imports(path):
 
     def offset(rva):
         for index in range(sections):
-            virtual_size, address, raw_size, raw = struct.unpack_from('<4I', data, tables + index * 40 + 8)
-            if address <= rva < address + max(virtual_size, raw_size):
-                return raw + rva - address
+            _virtual_size, address, raw_size, raw = struct.unpack_from('<4I', data, tables + index * 40 + 8)
+            if address <= rva < address + raw_size:
+                file_offset = raw + rva - address
+                if file_offset >= len(data):
+                    raise ValueError(f'Out-of-bounds RVA {rva}')
+                return file_offset
         raise ValueError(f'Unmapped RVA {rva}')
 
     rva, _ = struct.unpack_from('<2I', data, optional + 112 + 8)

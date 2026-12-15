@@ -76,7 +76,8 @@ def main():
     with (args.assets/'SHA256SUMS').open('w') as output:
         for file in sorted(args.assets.iterdir()):
             if file.name=='SHA256SUMS' or not file.is_file():continue
-            digest=hashlib.file_digest(file.open('rb'),'sha256').hexdigest()
+            with file.open('rb') as stream:
+                digest=hashlib.file_digest(stream,'sha256').hexdigest()
             output.write(f'{digest}  {file.name}\n')
     print(f'Verified {len(releases)} signed native update entries')
 if __name__=='__main__':main()
