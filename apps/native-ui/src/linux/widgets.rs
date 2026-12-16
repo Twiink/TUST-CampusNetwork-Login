@@ -35,8 +35,11 @@ pub(super) fn button(box_: &gtk::Box, text: &str, f: impl Fn() + 'static) -> gtk
         text,
         "立即连接"
             | "保存"
+            | "保存并添加"
             | "添加认证账号"
             | "添加 WiFi"
+            | "一键添加此 WiFi"
+            | "立即添加账号"
             | "保存并添加账号"
             | "恢复自动认证"
             | "下载更新"
@@ -181,11 +184,12 @@ pub(super) fn login_accounts(config: &Value, n: &Network, rule: Option<&WifiRule
 }
 
 pub(super) fn scrolled(body: &gtk::Box) -> (gtk::ScrolledWindow, gtk::Box) {
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 20);
     content.add_css_class("page-content");
     let scroll = gtk::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::External)
         .child(&content)
         .build();
     body.append(&scroll);
@@ -227,43 +231,10 @@ pub(super) fn restore_scroll(scroll: &gtk::ScrolledWindow, target: f64) {
     });
 }
 
-pub(super) fn draft(state: &Rc<RefCell<Ui>>, key: &str, default: &str) -> String {
-    state
-        .borrow()
-        .drafts
-        .get(key)
-        .cloned()
-        .unwrap_or_else(|| default.into())
-}
-pub(super) fn set_draft(state: &Rc<RefCell<Ui>>, key: &str, value: &str) {
-    state.borrow_mut().drafts.insert(key.into(), value.into());
-}
 pub(super) fn form_group(parent: &gtk::Box, title: &str) -> gtk::Box {
-    let group = column(parent, 8, &["form-group"]);
+    let group = column(parent, 6, &["form-group"]);
     text(&group, title, &["form-label"]);
     group
-}
-/// An add-form field whose text is kept in `drafts` across re-renders.
-pub(super) fn draft_entry(
-    state: &Rc<RefCell<Ui>>,
-    parent: &gtk::Box,
-    key: &'static str,
-    title: &str,
-    name: &str,
-    placeholder: &str,
-    secret: bool,
-) -> gtk::Entry {
-    let group = form_group(parent, title);
-    let e = gtk::Entry::new();
-    e.set_text(&draft(state, key, ""));
-    e.set_placeholder_text(Some(placeholder));
-    e.set_visibility(!secret);
-    e.update_property(&[gtk::accessible::Property::Label(name)]);
-    e.add_css_class("form-control");
-    let s = state.clone();
-    e.connect_changed(move |e| set_draft(&s, key, &e.text()));
-    group.append(&e);
-    e
 }
 /// A settings row: name with an optional description on the left, a switch on the right.
 pub(super) fn toggle_row(
@@ -273,8 +244,8 @@ pub(super) fn toggle_row(
     desc: &str,
     checked: bool,
     edit: impl Fn(&mut Value, bool) + Clone + 'static,
-) {
-    let line = row(parent, 24);
+) -> gtk::Box {
+    let line = row(parent, 16);
     line.add_css_class("set");
     let copy = column(&line, 2, &[]);
     copy.set_hexpand(true);
@@ -294,66 +265,158 @@ pub(super) fn toggle_row(
         let edit = edit.clone();
         mutate(&s, move |config| edit(config, value));
     });
+    line
+}
+/// Pure numeric text input without +/- stepper buttons.
+pub(super) fn number_entry(
+    initial: &str,
+    name: &str,
+    placeholder: &str,
+    width_chars: i32,
+    align: f32,
+) -> gtk::Entry {
+    let e = gtk::Entry::new();
+    e.set_text(initial);
+    if !placeholder.is_empty() {
+        e.set_placeholder_text(Some(placeholder));
+    }
+    e.set_input_purpose(gtk::InputPurpose::Digits);
+    gtk::prelude::EntryExt::set_alignment(&e, align);
+    if width_chars > 0 {
+        e.set_width_chars(width_chars);
+        e.set_max_width_chars(width_chars.max(6));
+    }
+    e.update_property(&[gtk::accessible::Property::Label(name)]);
+    e.add_css_class("form-control");
+    e.add_css_class("number-input");
+    e.add_css_class("mono");
+    e.connect_changed(|entry| {
+        let raw = entry.text();
+        if !raw.bytes().all(|b| b.is_ascii_digit()) {
+            let filtered: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+            entry.set_text(&filtered);
+            entry.set_position(-1);
+        }
+    });
+    e
 }
 /// Number settings save 600 ms after the last change, so typing does not save every digit.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn number_row(
     state: &Rc<RefCell<Ui>>,
     parent: &gtk::Box,
     key: &'static str,
     title: &str,
-    range: (f64, f64),
-    value: f64,
-) {
-    let line = row(parent, 24);
+    desc: &str,
+    unit: &str,
+    range: (i64, i64),
+    value: i64,
+) -> gtk::Box {
+    let line = row(parent, 14);
     line.add_css_class("set");
-    let name = text(&line, title, &["set-label"]);
-    name.set_hexpand(true);
-    name.set_valign(gtk::Align::Center);
-    let n = gtk::SpinButton::with_range(range.0, range.1, 1.0);
-    n.set_value(value);
+    let copy = column(&line, 2, &[]);
+    copy.set_hexpand(true);
+    copy.set_valign(gtk::Align::Center);
+    text(&copy, title, &["set-label"]);
+    if !desc.is_empty() {
+        text(&copy, desc, &["set-desc"]);
+    }
+    let field_box = row(&line, 6);
+    field_box.set_valign(gtk::Align::Center);
+    let n = number_entry(
+        &value.to_string(),
+        title,
+        &format!("{}–{}", range.0, range.1),
+        4,
+        0.5,
+    );
     n.set_valign(gtk::Align::Center);
-    n.set_width_chars(4);
-    n.update_property(&[gtk::accessible::Property::Label(title)]);
-    n.add_css_class("stepper");
-    line.append(&n);
+    n.add_css_class("number-compact");
+    field_box.append(&n);
+    if !unit.is_empty() {
+        let u = text(&field_box, unit, &["number-unit"]);
+        u.set_wrap(false);
+        u.set_valign(gtk::Align::Center);
+    }
     let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let commit = {
+        let state = state.clone();
+        let pending = pending.clone();
+        Rc::new(move |entry: &gtk::Entry, normalize_empty: bool| {
+            if let Some(id) = pending.borrow_mut().take() {
+                id.remove();
+            }
+            let raw = entry.text();
+            let parsed = raw.trim().parse::<i64>().ok();
+            let Some(num) = parsed else {
+                if normalize_empty {
+                    let fallback = state.borrow().config["settings"][key]
+                        .as_i64()
+                        .unwrap_or(value)
+                        .clamp(range.0, range.1);
+                    entry.set_text(&fallback.to_string());
+                }
+                return;
+            };
+            let clamped = num.clamp(range.0, range.1);
+            if normalize_empty && clamped != num {
+                entry.set_text(&clamped.to_string());
+            }
+            if state.borrow().config["settings"][key].as_i64() != Some(clamped) {
+                mutate(&state, move |c| c["settings"][key] = json!(clamped));
+            }
+        })
+    };
     let s = state.clone();
-    n.connect_value_changed(move |n| {
-        if let Some(id) = pending.borrow_mut().take() {
+    let pending_change = pending.clone();
+    n.connect_changed(move |entry| {
+        if let Some(id) = pending_change.borrow_mut().take() {
             id.remove();
         }
-        let value = n.value_as_int();
+        let Ok(num) = entry.text().trim().parse::<i64>() else {
+            return;
+        };
+        let clamped = num.clamp(range.0, range.1);
         let s = s.clone();
-        let slot = pending.clone();
-        *pending.borrow_mut() = Some(glib::timeout_add_local_once(
+        let slot = pending_change.clone();
+        *pending_change.borrow_mut() = Some(glib::timeout_add_local_once(
             Duration::from_millis(600),
             move || {
                 slot.borrow_mut().take();
-                mutate(&s, move |c| c["settings"][key] = json!(value));
+                if s.borrow().config["settings"][key].as_i64() != Some(clamped) {
+                    mutate(&s, move |c| c["settings"][key] = json!(clamped));
+                }
             },
         ));
     });
+    let on_activate = commit.clone();
+    n.connect_activate(move |entry| on_activate(entry, true));
+    let focus = gtk::EventControllerFocus::new();
+    let entry_weak = n.downgrade();
+    focus.connect_leave(move |_| {
+        if let Some(entry) = entry_weak.upgrade() {
+            commit(&entry, true);
+        }
+    });
+    n.add_controller(focus);
+    line
 }
 
-pub(super) fn empty_box(parent: &gtk::Box, icon: &str, message: &str) {
-    let b = column(parent, 8, &["empty-box"]);
-    let image = gtk::Image::from_icon_name(icon);
-    image.set_pixel_size(32);
-    image.add_css_class("faded");
-    b.append(&image);
-    centered(&b, message, &["secondary"]);
-}
-
-pub(super) fn priority_value(state: &Rc<RefCell<Ui>>) -> u64 {
-    draft(state, "wifi.priority", "10")
-        .parse::<u64>()
-        .unwrap_or(10)
-        .clamp(1, 99)
-}
 pub(super) fn entry(box_: &gtk::Box, title: &str, value: &str) -> gtk::Entry {
+    entry_with_placeholder(box_, title, value, "")
+}
+pub(super) fn entry_with_placeholder(
+    box_: &gtk::Box,
+    title: &str,
+    value: &str,
+    placeholder: &str,
+) -> gtk::Entry {
     let group = form_group(box_, title);
     let e = gtk::Entry::new();
     e.set_text(value);
+    if !placeholder.is_empty() {
+        e.set_placeholder_text(Some(placeholder));
+    }
     e.update_property(&[gtk::accessible::Property::Label(title)]);
     e.set_hexpand(true);
     e.add_css_class("form-control");
@@ -367,19 +430,27 @@ pub(super) fn check(box_: &gtk::Box, title: &str, value: bool) -> gtk::CheckButt
     c
 }
 pub(super) fn dialog(state: &Rc<RefCell<Ui>>, title: &str) -> (gtk::Window, gtk::Box) {
+    dialog_sized(state, title, 500, 560)
+}
+pub(super) fn dialog_sized(
+    state: &Rc<RefCell<Ui>>,
+    title: &str,
+    width: i32,
+    height: i32,
+) -> (gtk::Window, gtk::Box) {
     let d = gtk::Window::builder()
         .title(title)
         .transient_for(&state.borrow().window)
         .modal(true)
-        .default_width(520)
-        .default_height(620)
+        .default_width(width)
+        .default_height(height)
         .build();
     d.add_css_class("netmate");
     d.add_css_class("dialog");
     if state.borrow().window.has_css_class("dark") {
         d.add_css_class("dark");
     }
-    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 10);
     box_.add_css_class("dialog-body");
     let heading = gtk::Label::new(Some(title));
     heading.set_xalign(0.0);
@@ -389,6 +460,7 @@ pub(super) fn dialog(state: &Rc<RefCell<Ui>>, title: &str) -> (gtk::Window, gtk:
         .child(&box_)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::External)
         .build();
     d.set_child(Some(&scroll));
     (d, box_)

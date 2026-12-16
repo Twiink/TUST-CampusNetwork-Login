@@ -15,7 +15,7 @@ use netmate_ipc::{
     protocol::Command,
 };
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 type Edit = Box<dyn Fn(&mut Value)>;
 
 mod about;
@@ -48,10 +48,6 @@ struct Ui {
     scan: Value,
     scanning: bool,
     scan_button: Option<gtk::Button>,
-    /// Unsaved add-form input survives re-renders after each configuration save.
-    drafts: HashMap<String, String>,
-    /// Draft key prefixes to clear once the pending save succeeds.
-    clear_on_save: Vec<String>,
     saving: bool,
     edits: Vec<Edit>,
     update: Value,
@@ -225,8 +221,10 @@ pub fn run() {
         feedback.set_xalign(0.0);
         feedback.set_wrap(true);
         feedback.set_selectable(true);
+        feedback.set_visible(false);
         feedback.add_css_class("secondary");
         feedback.add_css_class("small");
+        feedback.add_css_class("feedback-bar");
         main.append(&feedback);
 
         root.append(&workspace);
@@ -247,8 +245,6 @@ pub fn run() {
             scan: Value::Null,
             scanning: false,
             scan_button: None,
-            drafts: HashMap::new(),
-            clear_on_save: vec![],
             saving: false,
             edits: vec![],
             update: json!({}),
@@ -377,10 +373,15 @@ pub fn run() {
     app.run();
 }
 
+fn set_feedback(label: &gtk::Label, text: &str) {
+    label.set_text(text);
+    label.set_visible(!text.is_empty());
+}
+
 fn send(s: &Rc<RefCell<Ui>>, command: Command) -> bool {
     let sent = s.borrow().tx.try_send(command).is_ok();
     if !sent {
-        s.borrow().feedback.set_text("操作队列已满，请稍后重试")
+        set_feedback(&s.borrow().feedback, "操作队列已满，请稍后重试");
     }
     sent
 }
@@ -497,7 +498,7 @@ fn apply_state(state: &Rc<RefCell<Ui>>, v: Value) {
                 && v["revision"].is_u64()
                 && v["revision"] != s.config["revision"];
             if s.feedback.text().contains("后台连接") {
-                s.feedback.set_text("");
+                set_feedback(&s.feedback, "");
             }
             s.network = v;
             (false, refresh.then(|| s.query.clone()), reload_config)
@@ -520,7 +521,7 @@ fn apply_state(state: &Rc<RefCell<Ui>>, v: Value) {
 fn on_error(state: &Rc<RefCell<Ui>>, command: Option<Command>, error: &str) {
     let (saving, scanning, checking) = {
         let mut ui = state.borrow_mut();
-        ui.feedback.set_text(error);
+        set_feedback(&ui.feedback, error);
         let flags = (
             ui.saving && matches!(command, Some(Command::SaveConfig(_))),
             ui.scanning && matches!(command, Some(Command::Scan)),
@@ -528,7 +529,6 @@ fn on_error(state: &Rc<RefCell<Ui>>, command: Option<Command>, error: &str) {
         );
         if flags.0 {
             ui.saving = false;
-            ui.clear_on_save.clear();
         }
         if flags.1 {
             ui.scanning = false;
@@ -561,10 +561,7 @@ fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
                 ui.config = value;
                 if matches!(command, Command::SaveConfig(_)) {
                     ui.saving = false;
-                    let prefixes: Vec<String> = std::mem::take(&mut ui.clear_on_save);
-                    ui.drafts
-                        .retain(|key, _| !prefixes.iter().any(|p| key.starts_with(p.as_str())));
-                    ui.feedback.set_text("配置已保存并生效");
+                    set_feedback(&ui.feedback, "配置已保存并生效");
                 }
                 ui.page.clone()
             };
@@ -623,10 +620,10 @@ fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
             reload_logs(state);
         }
         Command::ExportLogs { .. } => {
-            state.borrow().feedback.set_text(&format!(
-                "日志已导出：{}",
-                value["path"].as_str().unwrap_or("")
-            ));
+            set_feedback(
+                &state.borrow().feedback,
+                &format!("日志已导出：{}", value["path"].as_str().unwrap_or("")),
+            );
             if let Some(parent) = value["path"]
                 .as_str()
                 .and_then(|p| std::path::Path::new(p).parent())
@@ -650,14 +647,17 @@ fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
         }
         Command::UpdateCancel => {
             state.borrow_mut().update["state"] = json!("idle");
-            state.borrow().feedback.set_text("已取消下载");
+            set_feedback(&state.borrow().feedback, "已取消下载");
         }
-        Command::UpdateInstall => state.borrow().feedback.set_text("正在安装更新…"),
-        _ => state.borrow().feedback.set_text(&if value == true {
-            "操作已提交".into()
-        } else {
-            value.to_string()
-        }),
+        Command::UpdateInstall => set_feedback(&state.borrow().feedback, "正在安装更新…"),
+        _ => set_feedback(
+            &state.borrow().feedback,
+            &if value == true {
+                "操作已提交".into()
+            } else {
+                value.to_string()
+            },
+        ),
     }
     if matches!(
         command,

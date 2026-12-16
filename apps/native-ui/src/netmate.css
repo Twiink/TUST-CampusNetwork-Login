@@ -13,11 +13,14 @@ window.netmate {
   color: var(--on-primary);
   background-color: var(--primary);
 }
+.netmate scrollbar {
+  opacity: 0;
+  min-width: 0;
+  min-height: 0;
+}
 .netmate scrollbar slider {
-  min-width: 6px;
-  min-height: 6px;
-  border-radius: 3px;
-  background-color: var(--dock-border);
+  min-width: 0;
+  min-height: 0;
 }
 
 /* =========================================================================
@@ -292,7 +295,10 @@ window.netmate {
   color: var(--text-2);
 }
 .netmate .page-content {
-  padding-bottom: 24px;
+  padding-bottom: 12px;
+}
+.netmate .feedback-bar {
+  padding-top: 4px;
 }
 .netmate .secondary {
   color: var(--text-2);
@@ -340,37 +346,52 @@ window.netmate {
 }
 
 /* Buttons: crisp 7px radius, restrained monochrome */
-.netmate button {
+.netmate button,
+.netmate.dark button {
   min-height: 32px;
   padding: 0 14px;
   border-radius: 7px;
   font-weight: 600;
   font-size: 13px;
   color: var(--text);
+  background-image: none;
   background-color: var(--ground);
   border: 1px solid var(--dock-border);
   box-shadow: none;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
-.netmate button:hover {
+.netmate button:hover,
+.netmate.dark button:hover {
+  background-image: none;
   background-color: var(--field);
   border-color: var(--text-2);
 }
-.netmate button:disabled {
-  opacity: 0.5;
+.netmate button:disabled,
+.netmate.dark button:disabled {
+  opacity: 0.48;
 }
-.netmate button.primary {
+.netmate button.primary,
+.netmate.dark button.primary {
   color: var(--on-primary);
+  background-image: none;
   background-color: var(--primary);
   border-color: var(--primary);
 }
-.netmate button.primary:hover {
+.netmate button.primary:hover,
+.netmate.dark button.primary:hover {
   opacity: 0.9;
+  background-image: none;
+  background-color: var(--primary);
+  border-color: var(--primary);
 }
-.netmate button.danger {
+.netmate button.danger,
+.netmate.dark button.danger {
   color: var(--bad);
+  background-image: none;
 }
-.netmate button.danger:hover {
+.netmate button.danger:hover,
+.netmate.dark button.danger:hover {
+  background-image: none;
   background-color: var(--bad-soft);
   border-color: var(--bad);
 }
@@ -473,9 +494,8 @@ window.netmate {
   outline: none;
 }
 
-/* Inputs & Steppers */
-.netmate entry,
-.netmate spinbutton {
+/* Inputs & Numeric Fields */
+.netmate entry {
   min-height: 34px;
   padding: 0 11px;
   border-radius: 7px;
@@ -483,36 +503,22 @@ window.netmate {
   background-color: var(--field);
   border: 1px solid var(--dock-border);
   box-shadow: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.netmate spinbutton {
-  padding: 0;
-}
-.netmate spinbutton > text {
-  padding: 0 10px;
+.netmate entry.number-input {
+  padding: 0 8px;
   font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
   font-feature-settings: 'tnum';
 }
-.netmate spinbutton > button,
-.netmate.dark spinbutton > button {
-  min-height: 0;
-  min-width: 32px;
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  border-left: 1px solid var(--dock-border);
+.netmate entry.number-compact {
+  min-width: 60px;
+}
+.netmate .number-unit {
+  min-width: 28px;
+  font-size: 12.5px;
   color: var(--text-2);
-  background-color: transparent;
-  font-size: 16px;
 }
-.netmate spinbutton > button:hover {
-  color: var(--text);
-  background-color: var(--line);
-}
-.netmate spinbutton.stepper > text {
-  min-width: 54px;
-}
-.netmate entry:focus-within,
-.netmate spinbutton:focus-within {
+.netmate entry:focus-within {
   border-color: var(--ink);
   box-shadow: 0 0 0 3px var(--focus-ring);
   outline: none;
@@ -646,7 +652,24 @@ window.netmate {
   color: var(--text-2);
 }
 .netmate .form {
-  padding: 12px 0 4px;
+  padding: 10px 0 2px;
+}
+.netmate .form-checks {
+  padding: 10px 0 4px;
+}
+.netmate .notice-grid {
+  padding-top: 12px;
+}
+.netmate .notice-cell {
+  min-height: 44px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background-color: var(--field);
+  border: 1px solid var(--line);
+}
+.netmate .notice-label {
+  font-size: 13px;
+  font-weight: 500;
 }
 .netmate .form-group {
   margin-bottom: 10px;
@@ -877,45 +900,154 @@ window.netmate {
   color: var(--ok);
 }
 .netmate .rule {
-  padding: 11px 0;
+  padding: 12px 0;
 }
-
-/* About: Clean Monochrome Header */
-.netmate .about-hero {
-  padding: 18px 20px;
+.netmate .rule-auto-wrap {
+  padding: 0 4px;
+}
+.netmate .badge-prio {
+  color: var(--text-2);
+  background-color: var(--field);
+  border: 1px solid var(--line);
+}
+.netmate .setup-guide {
+  padding: 14px 16px;
   border-radius: 12px;
   background-color: var(--field);
   border: 1px solid var(--line);
 }
+.netmate .setup-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+.netmate .setup-step {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background-color: var(--ground);
+  border: 1px solid var(--line);
+}
+.netmate .setup-step.done {
+  opacity: 0.78;
+}
+.netmate .setup-badge {
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--on-primary);
+  background-color: var(--primary);
+  padding: 0;
+}
+.netmate .setup-step.done .setup-badge {
+  color: var(--ok);
+  background-color: var(--ok-soft);
+}
+.netmate .empty-inline {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px dashed var(--dock-border);
+  background-color: var(--field);
+}
+.netmate .quick-add-bar {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background-color: var(--field);
+  border: 1px solid var(--dock-border);
+}
+.netmate .scan-drawer {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background-color: var(--field);
+  border: 1px solid var(--line);
+}
+.netmate .scan-row {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.netmate .dialog-switch-row {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background-color: var(--field);
+  border: 1px solid var(--line);
+}
+.netmate expander.adv-expander > title {
+  padding: 6px 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.netmate .adv-body {
+  padding-top: 8px;
+}
+.netmate .dialog-actions {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* About: Centered Showcase, Unified Group List, Equal 2x2 Capabilities & Footer */
+.netmate .about-hero {
+  padding: 6px 0 4px;
+}
 .netmate .about-name {
-  font-size: 22px;
+  font-size: 25px;
   font-weight: 800;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
 }
 .netmate .version-pill {
   font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
   color: var(--text);
-  background-color: var(--ground);
+  background-color: var(--field);
   border: 1px solid var(--dock-border);
 }
-.netmate .feature {
-  min-height: 40px;
+.netmate .about-spec-line {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--faint);
 }
-.netmate .ok-icon {
-  color: var(--ok);
+.netmate .about-group {
+  border-radius: 12px;
+  background-color: var(--field);
+  border: 1px solid var(--line);
 }
-.netmate button.about-link,
-.netmate.dark button.about-link {
-  min-height: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text);
+.netmate .about-group-row {
+  min-height: 58px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.netmate .about-group-row.last {
+  border-bottom: none;
+}
+.netmate .about-row-title {
+  font-size: 14px;
   font-weight: 600;
 }
-.netmate button.about-link:hover label {
-  text-decoration: underline;
+.netmate button.about-action-btn,
+.netmate.dark button.about-action-btn {
+  min-width: 88px;
+}
+.netmate .about-cap-card {
+  padding: 13px 16px;
+  border-radius: 10px;
+  background-color: var(--ground);
+  border: 1px solid var(--line);
+}
+.netmate .about-cap-dot {
+  min-width: 6px;
+  min-height: 6px;
+  border-radius: 50%;
+  background-color: var(--ink);
+}
+.netmate .about-cap-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.netmate .about-footer {
+  padding: 14px 0 4px;
+  border-top: 1px solid var(--line);
 }
 
 /* Logs: tools, level segments, four-column rows, footer */
