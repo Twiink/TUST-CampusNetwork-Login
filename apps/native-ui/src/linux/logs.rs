@@ -36,7 +36,7 @@ pub(super) fn logs_page(state: &Rc<RefCell<Ui>>, body: &gtk::Box) {
     heading.set_spacing(14);
     let subtitle = text(
         &heading,
-        "连接、认证与恢复记录，保留最近 7 天",
+        "记录状态变化、认证与操作事件，保留最近 7 天（点击行查看详情）",
         &["page-subtitle"],
     );
     subtitle.set_wrap(false);
@@ -65,23 +65,37 @@ pub(super) fn logs_page(state: &Rc<RefCell<Ui>>, body: &gtk::Box) {
     source.set_width_chars(10);
     source.set_valign(gtk::Align::Center);
     toolbar.append(&source);
-    let hours = gtk::SpinButton::with_range(0.0, 168.0, 1.0);
-    hours.set_tooltip_text(Some("最近小时（0=全部）"));
+    let hours_initial = state
+        .borrow()
+        .query
+        .start_time
+        .map(|start| {
+            ((now_ms().saturating_sub(start)) / 3_600_000)
+                .clamp(1, 168)
+                .to_string()
+        })
+        .unwrap_or_default();
+    let hours = number_entry(&hours_initial, "最近小时", "最近小时", 8, 0.5);
+    hours.set_tooltip_text(Some("最近小时（留空或 0 表示全部，最多 168）"));
     hours.set_valign(gtk::Align::Center);
-    hours.update_property(&[gtk::accessible::Property::Label("最近小时")]);
-    if let Some(start) = state.borrow().query.start_time {
-        hours.set_value(((now_ms().saturating_sub(start)) / 3_600_000).max(1) as f64);
-    }
     toolbar.append(&hours);
     let s = state.clone();
     let apply = {
         let keyword = keyword.clone();
+        let source = source.clone();
+        let hours = hours.clone();
         move || {
+            let parsed_hours = hours.text().trim().parse::<u64>().unwrap_or(0).min(168);
+            if parsed_hours > 0 {
+                hours.set_text(&parsed_hours.to_string());
+            } else if !hours.text().trim().is_empty() && hours.text().trim() != "0" {
+                hours.set_text("");
+            }
             let mut ui = s.borrow_mut();
             ui.query.keyword = keyword.text().to_string();
             ui.query.source = source.text().to_string();
-            ui.query.start_time = if hours.value_as_int() > 0 {
-                Some(now_ms().saturating_sub(hours.value_as_int() as u64 * 3_600_000))
+            ui.query.start_time = if parsed_hours > 0 {
+                Some(now_ms().saturating_sub(parsed_hours * 3_600_000))
             } else {
                 None
             };
@@ -92,6 +106,10 @@ pub(super) fn logs_page(state: &Rc<RefCell<Ui>>, body: &gtk::Box) {
     let apply = Rc::new(apply);
     let run = apply.clone();
     keyword.connect_activate(move |_| run());
+    let run = apply.clone();
+    source.connect_activate(move |_| run());
+    let run = apply.clone();
+    hours.connect_activate(move |_| run());
     let run = apply.clone();
     let filter = button(&toolbar, "筛选", move || run());
     filter.set_valign(gtk::Align::Center);
@@ -190,6 +208,7 @@ pub(super) fn logs_page(state: &Rc<RefCell<Ui>>, body: &gtk::Box) {
         &gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
             .child(&list)
             .build(),
     ));

@@ -121,15 +121,25 @@ async fn run() -> Result<()> {
     let mut config = store.load()?;
     let platform = Arc::new(platform::Platform::new().await?);
     let journal = Arc::new(Mutex::new(Journal::open(&directory.join("logs-v1.db"))?));
-    journal
-        .lock()
-        .unwrap()
-        .append("info", "agent", "NetMate 原生后台启动", Value::Null)?;
+    journal.lock().unwrap().append(
+        "info",
+        "agent",
+        &format!("NetMate 原生后台启动（v{}）", env!("CARGO_PKG_VERSION")),
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "accounts": config.accounts.len(),
+            "wifiRules": config.wifi_rules.len(),
+            "enableHeartbeat": config.settings.enable_heartbeat,
+            "heartbeatIntervalSeconds": config.settings.heartbeat_interval_seconds,
+            "autoReconnect": config.settings.auto_reconnect,
+        }),
+    )?;
     let (calls, mut requests) = mpsc::channel::<Call>(16);
     // `watch` 只保留最新快照。慢 UI 可以跳过中间状态，
     // 恢复任务不会因为某个窗口没读完而阻塞。
     let (state, receiver) = watch::channel(Snapshot::default());
     let logs = logging::Sink::new(journal.clone(), state.clone());
+    let log_tracker = Arc::new(Mutex::new(logging::LogTracker::default()));
     let mut last_notice_state = Snapshot::default();
     let mut notice_id = 0;
     let (events, mut changes) = mpsc::channel::<()>(1);
@@ -301,7 +311,44 @@ async fn run() -> Result<()> {
               // 恢复任务运行期间可能收到系统网络事件。任务结束后立即再检查一次，
               // 否则网络已经变化却要等到下一次心跳才被发现。
               if network_dirty{network_dirty=false;next_check=tokio::time::Instant::now()+Duration::from_millis(200);}
-              if let Some(Ok((engine,result)))=result{session=engine.session;offline_streak=engine.offline_streak;let mut final_state=engine.state;if let Err(error)=result{final_state.phase="failed".into();final_state.message=netmate_core::journal::redact(&error.to_string());}
+              if let Some(Ok((engine,result)))=result{
+               let prev_streak = offline_streak;
+               session=engine.session;offline_streak=engine.offline_streak;let mut final_state=engine.state;
+               if let Err(error)=result{
+                final_state.phase="failed".into();
+                final_state.message=netmate_core::journal::redact(&error.to_string());
+                logs.record(
+                    "error",
+                    "network",
+                    &format!("网络恢复异常 · {}", final_state.message),
+                    json!({
+                        "phase": final_state.phase,
+                        "error": final_state.message,
+                        "network": logging::network_data(&final_state.network),
+                    }),
+                );
+                let mut tracker = log_tracker.lock().unwrap();
+                tracker.phase = final_state.phase.clone();
+                tracker.message = final_state.message.clone();
+               } else if offline_streak > prev_streak
+                && offline_streak < config.settings.heartbeat_failure_threshold
+               {
+                logs.record(
+                    "warn",
+                    "heartbeat",
+                    &format!(
+                        "心跳外网探测失败（连续 {}/{} 次）· {}",
+                        offline_streak,
+                        config.settings.heartbeat_failure_threshold,
+                        logging::network_brief(&final_state.network),
+                    ),
+                    json!({
+                        "offlineStreak": offline_streak,
+                        "threshold": config.settings.heartbeat_failure_threshold,
+                        "network": logging::network_data(&final_state.network),
+                    }),
+                );
+               }
                if final_state.phase=="network-changed"{next_check=tokio::time::Instant::now()+Duration::from_millis(200);}
                if let Some(deadline)=final_state.next_retry_at{next_check=next_check.min(tokio::time::Instant::now()+Duration::from_millis(deadline.saturating_sub(now())));}
                let settings=&config.settings;
@@ -322,13 +369,19 @@ async fn run() -> Result<()> {
         #[cfg(target_os="linux")] {suspended=platform.suspended();}
         // 休眠会取消当前恢复轮次并把调度器停到很远的未来；唤醒事件到达后，
         // 事件任务会再发一次变更，主循环随即恢复正常检查。
-        if suspended{if let Some(task)=job.take(){task.abort();}next_check=tokio::time::Instant::now()+Duration::from_secs(86400);state.send_modify(|s|{s.phase="suspended".into();s.sequence+=1;});continue;}
+        if suspended{if let Some(task)=job.take(){task.abort();}next_check=tokio::time::Instant::now()+Duration::from_secs(86400);logs.record("info","agent","系统进入休眠，暂停网络守护",Value::Null);state.send_modify(|s|{s.phase="suspended".into();s.sequence+=1;});continue;}
         // 如果恢复轮次进行中网络身份已经变化，先取消该任务，
         // 防止它把旧网络的门户结果发布到新网络上。
         if job.is_some() && !matches!(state.borrow().phase.as_str(),"connecting"|"awaiting-address")
             && let Ok(actual)=platform.snapshot().await && actual.key()!=state.borrow().network.key() {
                 if let Some(task)=job.take(){task.abort();}
                 session=None;offline_streak=0;
+                logs.record(
+                    "info",
+                    "wifi",
+                    &format!("检测到网络环境切换 · {}", logging::network_brief(&actual)),
+                    json!({ "network": logging::network_data(&actual) }),
+                );
                 state.send_modify(|s|{s.network=actual;s.authenticated=false;s.internet_reachable=false;s.phase="network-changed".into();s.next_retry_at=None;s.sequence+=1;});
         }
         if job.is_none(){next_check=tokio::time::Instant::now()+Duration::from_millis(200)}else{network_dirty=true;}},
@@ -338,7 +391,7 @@ async fn run() -> Result<()> {
                continue;
               }
               let snapshot=state.borrow().clone();let retry=snapshot.next_retry_at.is_some_and(|t|now()>=t);
-              if job.is_none(){let trigger=if !started{Trigger::Startup}else if retry{Trigger::Retry}else{Trigger::Check};job=Some(start_job(platform.clone(),config.clone(),snapshot,(session.clone(),offline_streak,portals.clone()),trigger,state.clone(),logs.clone()));started=true;}
+              if job.is_none(){let trigger=if !started{Trigger::Startup}else if retry{Trigger::Retry}else{Trigger::Check};job=Some(start_job(platform.clone(),config.clone(),snapshot,(session.clone(),offline_streak,portals.clone()),trigger,state.clone(),logs.clone(),log_tracker.clone()));started=true;}
               let heartbeat=if config.settings.enable_heartbeat{config.settings.heartbeat_interval_seconds}else{86400};
               // 系统监听降级时，只有界面可见才用 2 秒短轮询；没有窗口时
               // 回到 15 秒，避免纯后台状态下的无谓唤醒。
@@ -354,10 +407,42 @@ async fn run() -> Result<()> {
               // 扫描/日志/更新移出主循环。每类任务各有一个信号量闸门，
               // 第二个并发请求会快速返回可读错误，而不是无限排队。
               if matches!(call.command,Command::Scan){
-               if let Ok(permit)=scan_gate.clone().try_acquire_owned(){let platform=platform.clone();operations.spawn(async move{let _permit=permit;let result=platform.scan().await.and_then(|v|serde_json::to_value(v).map_err(Into::into));let _=call.reply.send(result);});}else{let _=call.reply.send(Err(anyhow::anyhow!("WiFi 正在扫描")));}continue;
+               if let Ok(permit)=scan_gate.clone().try_acquire_owned(){
+                let platform=platform.clone();
+                let logs=logs.clone();
+                operations.spawn(async move{
+                 let _permit=permit;
+                 let result=platform.scan().await.and_then(|v|{
+                  logs.record("info","wifi",&format!("完成附近 WiFi 扫描，发现 {} 个网络",v.len()),json!({"count":v.len()}));
+                  serde_json::to_value(v).map_err(Into::into)
+                 });
+                 if let Err(ref err)=result{
+                  logs.record("warn","wifi",&format!("扫描附近 WiFi 失败：{err}"),Value::Null);
+                 }
+                 let _=call.reply.send(result);
+                });
+               }else{let _=call.reply.send(Err(anyhow::anyhow!("WiFi 正在扫描")));}continue;
               }
               if matches!(call.command,Command::UpdateCheck){
-               if let Ok(permit)=update_gate.clone().try_acquire_owned(){let available=available.clone();operations.spawn(async move{let _permit=permit;let result=netmate_core::update::check().await.map(|release|{*available.lock().unwrap()=release.clone();json!(release)});let _=call.reply.send(result);});}else{let _=call.reply.send(Err(anyhow::anyhow!("正在检查更新")));}continue;
+               if let Ok(permit)=update_gate.clone().try_acquire_owned(){
+                let available=available.clone();
+                let logs=logs.clone();
+                operations.spawn(async move{
+                 let _permit=permit;
+                 let result=netmate_core::update::check().await.map(|release|{
+                  match &release {
+                   Some(rel)=>logs.record("info","update",&format!("发现新版本 v{}",rel.version),json!({"version":rel.version})),
+                   None=>logs.record("info","update","检查更新完成，当前已是最新版本",json!({"currentVersion":env!("CARGO_PKG_VERSION")})),
+                  }
+                  *available.lock().unwrap()=release.clone();
+                  json!(release)
+                 });
+                 if let Err(ref err)=result{
+                  logs.record("warn","update",&format!("检查更新失败：{err}"),Value::Null);
+                 }
+                 let _=call.reply.send(result);
+                });
+               }else{let _=call.reply.send(Err(anyhow::anyhow!("正在检查更新")));}continue;
               }
               if matches!(call.command,Command::Logs(_)|Command::ClearLogs|Command::ExportLogs{..}) {
                if let Ok(permit)=journal_gate.clone().try_acquire_owned(){let journal=journal.clone();let directory=directory.clone();let state=state.clone();operations.spawn(async move{let _permit=permit;let result=tokio::task::spawn_blocking(move||journal_request(call.command,&journal,&directory,&state)).await.unwrap_or_else(|error|Err(error.into()));let _=call.reply.send(result);});}
@@ -379,15 +464,25 @@ async fn run() -> Result<()> {
                  let platform=platform.clone();
                  let portals=portals.clone();
                  let state=state.clone();
+                 let logs=logs.clone();
                  let fallback_server=config.current_account_id.as_ref().and_then(|id|config.accounts.iter().find(|a|&a.id==id)).map(|a|a.server_url.clone());
                  operations.spawn(async move {
                   let result: Result<Value> = async {
                    let network=platform.snapshot().await?;
                    let server=active_session.as_ref().filter(|s|s.0==network.key()).map(|s|s.1.clone()).or(fallback_server).ok_or_else(||anyhow::anyhow!("无法确定当前认证服务器"))?;
                    portals.for_network(&network)?.logout(&server).await?;
+                   logs.record(
+                       "success",
+                       "auth",
+                       &format!("已手动注销校园网认证并暂停自动认证 · {}", logging::network_brief(&network)),
+                       json!({"serverUrl": server, "network": logging::network_data(&network)}),
+                   );
                    state.send_modify(|s|{s.authenticated=false;s.internet_reachable=false;s.message="已注销，自动认证已暂停".into();s.sequence+=1;});
                    Ok(json!(true))
                   }.await;
+                  if let Err(ref err)=result{
+                   logs.record("error","auth",&format!("注销校园网认证失败：{err}"),Value::Null);
+                  }
                   let _=call.reply.send(result);
                  });
                 }
@@ -404,16 +499,46 @@ async fn run() -> Result<()> {
                Command::SaveConfig(value)=>{
                 let next=config.edit(value)?;let copy=next.clone();let store=store.clone();tokio::task::spawn_blocking(move||store.save(&copy)).await??;
                 platform.autostart(next.settings.auto_launch)?;if next.settings.auto_update!=config.settings.auto_update{update_at=tokio::time::Instant::now()+Duration::from_secs(if next.settings.auto_update{30}else{86400});}config=next;
+                logs.record(
+                    "info",
+                    "config",
+                    &format!("配置已更新（版本 #{}）", config.revision),
+                    json!({
+                        "revision": config.revision,
+                        "accounts": config.accounts.len(),
+                        "wifiRules": config.wifi_rules.len(),
+                        "enableHeartbeat": config.settings.enable_heartbeat,
+                        "heartbeatIntervalSeconds": config.settings.heartbeat_interval_seconds,
+                        "heartbeatFailureThreshold": config.settings.heartbeat_failure_threshold,
+                        "autoReconnect": config.settings.auto_reconnect,
+                        "autoAuthPaused": config.settings.auto_auth_paused,
+                    }),
+                );
                 if let Some(task)=job.take(){task.abort();}
                 if !suspended{next_check=tokio::time::Instant::now();}state.send_modify(|s|{s.revision=config.revision;s.paused=config.settings.auto_auth_paused;s.next_retry_at=None;s.sequence+=1;});Ok(config.public())
                },
                Command::Scan=>Ok(serde_json::to_value(platform.scan().await?)?),
                Command::Login|Command::Retry|Command::Connect{..}=>{
                 if let Some(task)=job.take(){task.abort();}
-                let trigger=match call.command {Command::Login=>{let mut next=config.clone();next.settings.auto_auth_paused=false;next.revision+=1;let copy=next.clone();let store=store.clone();tokio::task::spawn_blocking(move||store.save(&copy)).await??;config=next;state.send_modify(|s|{s.revision=config.revision;s.paused=false;s.sequence+=1;});Trigger::Login},Command::Connect{id}=>Trigger::Connect(id),_=>Trigger::Retry};
-                job=Some(start_job(platform.clone(),config.clone(),state.borrow().clone(),(session.clone(),offline_streak,portals.clone()),trigger,state.clone(),logs.clone()));Ok(json!(true))
+                let trigger=match call.command {
+                 Command::Login=>{
+                  let mut next=config.clone();next.settings.auto_auth_paused=false;next.revision+=1;let copy=next.clone();let store=store.clone();tokio::task::spawn_blocking(move||store.save(&copy)).await??;config=next;state.send_modify(|s|{s.revision=config.revision;s.paused=false;s.sequence+=1;});
+                  logs.record("info","auth","手动触发立即登录",Value::Null);
+                  Trigger::Login
+                 },
+                 Command::Connect{id}=>{
+                  let target=config.wifi_rules.iter().find(|r|r.id==id).map(|r|r.ssid.clone()).unwrap_or_else(||id.clone());
+                  logs.record("info","wifi",&format!("手动触发切换连接 · {target}"),json!({"ruleId": id, "ssid": target}));
+                  Trigger::Connect(id)
+                 },
+                 _=>{
+                  logs.record("info","network","手动触发立即重试",Value::Null);
+                  Trigger::Retry
+                 }
+                };
+                job=Some(start_job(platform.clone(),config.clone(),state.borrow().clone(),(session.clone(),offline_streak,portals.clone()),trigger,state.clone(),logs.clone(),log_tracker.clone()));Ok(json!(true))
                },
-               Command::StopRecovery=>{if let Some(task)=job.take(){task.abort();}state.send_modify(|s|{s.phase="cancelled".into();s.message="自动恢复已停止".into();s.next_retry_at=None;s.sequence+=1;});Ok(json!(true))},
+               Command::StopRecovery=>{if let Some(task)=job.take(){task.abort();}logs.record("warn","network","已手动停止自动恢复",Value::Null);state.send_modify(|s|{s.phase="cancelled".into();s.message="自动恢复已停止".into();s.next_retry_at=None;s.sequence+=1;});Ok(json!(true))},
                Command::Logout=>unreachable!(),
                Command::Logs(_)|Command::ClearLogs|Command::ExportLogs{..}=>unreachable!(),
                Command::UpdateCheck=>unreachable!(),
@@ -422,10 +547,10 @@ async fn run() -> Result<()> {
                Command::UpdateCancel=>{if let Some(task)=download.take(){task.abort();}let _=std::fs::remove_file(update_file.with_extension("partial"));Ok(json!(true))},
                Command::UpdateInstall=>{let release=available.lock().unwrap().clone().ok_or_else(||anyhow::anyhow!("请先检查更新"))?;release.verify_file(&update_file)?;integration::install(&update_file,&release)?;Ok(json!(true))},
                Command::OpenUi=>{if ui.as_mut().is_none_or(|child|child.try_wait().ok().flatten().is_some()){ui=Some(integration::open_ui()?);}else{let mut activation=integration::open_ui()?;operations.spawn(async move{let _=activation.wait().await;});}Ok(json!(true))},
-               Command::SystemSuspend(value)=>{suspended=value;if let Some(task)=job.take(){task.abort();}next_check=tokio::time::Instant::now()+Duration::from_secs(if value{86400}else{0});state.send_modify(|s|{s.phase=if value{"suspended"}else{"checking"}.into();s.sequence+=1;});Ok(json!(true))},
+               Command::SystemSuspend(value)=>{suspended=value;if let Some(task)=job.take(){task.abort();}next_check=tokio::time::Instant::now()+Duration::from_secs(if value{86400}else{0});logs.record("info","agent",if value{"系统进入休眠，暂停网络守护"}else{"系统已唤醒，恢复网络检测"},Value::Null);state.send_modify(|s|{s.phase=if value{"suspended"}else{"checking"}.into();s.sequence+=1;});Ok(json!(true))},
                Command::NetworkChanged=>{let _=events.try_send(());Ok(json!(true))},
                Command::MonitorDegraded=>{state.send_modify(|s|{s.monitor_degraded=true;s.sequence+=1;});if !suspended{next_check=tokio::time::Instant::now();}Ok(json!(true))},
-               Command::Quit=>Ok(json!(true)),
+               Command::Quit=>{logs.record("info","agent","收到退出指令，正在停止 NetMate 后台",Value::Null);Ok(json!(true))},
               }}.await;let success=result.is_ok();let _=call.reply.send(result);if quitting&&success{state.send_modify(|s|{s.phase="exiting".into();s.sequence+=1;});tokio::time::sleep(Duration::from_millis(100)).await;break;}
              }
             }
@@ -447,6 +572,7 @@ async fn run() -> Result<()> {
     tray_task.abort();
     Ok(())
 }
+#[allow(clippy::too_many_arguments)]
 fn start_job(
     platform: Arc<platform::Platform>,
     config: Config,
@@ -459,7 +585,15 @@ fn start_job(
     trigger: Trigger,
     state: watch::Sender<Snapshot>,
     logs: logging::Sink,
+    tracker: Arc<Mutex<logging::LogTracker>>,
 ) -> Job {
+    let trigger_name = match &trigger {
+        Trigger::Startup => "startup",
+        Trigger::Check => "heartbeat",
+        Trigger::Login => "manual-login",
+        Trigger::Retry => "manual-retry",
+        Trigger::Connect(_) => "manual-connect",
+    };
     tokio::spawn(async move {
         let mut engine = Recovery::new(platform, config, snapshot);
         // 会话内存显式传入新任务；恢复引擎在本轮期间拥有它，
@@ -467,21 +601,15 @@ fn start_job(
         engine.session = memory.0;
         engine.offline_streak = memory.1;
         engine.portals = memory.2;
-        let last_phase = std::sync::Mutex::new(String::new());
         let result = engine
             .run(trigger, |snapshot| {
-                // 只在阶段变化时写日志，不在每次轮询都写。界面通过 `watch`
-                // 拿完整快照；日志库用于事后审计和导出，不需要记录每一帧。
-                if *last_phase.lock().unwrap() != snapshot.phase {
-                    logs.write(
-                        if snapshot.phase == "failed" {
-                            "warn"
-                        } else {
-                            "info"
-                        },
-                        &format!("{} · {}", snapshot.phase, snapshot.message),
-                    );
-                    *last_phase.lock().unwrap() = snapshot.phase.clone();
+                // 跨轮次去重：稳态心跳无变化时不重复刷屏，仅在状态/网络/尝试变化时写入详细结构化日志。
+                if let Some((level, source, message, data)) = tracker
+                    .lock()
+                    .unwrap()
+                    .record_transition(snapshot, trigger_name)
+                {
+                    logs.record(level, source, &message, data);
                 }
                 let mut snapshot = snapshot.clone();
                 snapshot.log_revision = state.borrow().log_revision;

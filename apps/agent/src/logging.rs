@@ -6,14 +6,284 @@
 
 use netmate_core::{
     journal::{Journal, LogWrite},
-    model::Snapshot,
+    model::{Network, Snapshot},
 };
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
     mpsc::{SyncSender, sync_channel},
 };
+
+/// 跨恢复轮次保留的日志去重状态。
+///
+/// 定时心跳若网络与阶段完全未变，不应每 30 秒重复写入一条相同的 `online` 记录；
+/// 只有阶段、网络身份、认证状态、联网可达性或尝试序号发生变化时才记录新日志。
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct LogTracker {
+    pub phase: String,
+    pub network_key: String,
+    pub authenticated: bool,
+    pub internet_reachable: bool,
+    pub attempt: u32,
+    pub message: String,
+}
+
+impl LogTracker {
+    /// 判断一次快照变化是否应写入运行日志；若需要，更新内部游标并返回 `(level, source, message, data)`。
+    pub fn record_transition(
+        &mut self,
+        snapshot: &Snapshot,
+        trigger: &str,
+    ) -> Option<(&'static str, &'static str, String, Value)> {
+        let key = snapshot.network.key();
+        let same_phase = self.phase == snapshot.phase;
+        let same_net = self.network_key == key;
+        let same_conn = self.authenticated == snapshot.authenticated
+            && self.internet_reachable == snapshot.internet_reachable;
+        let same_attempt = self.attempt == snapshot.attempt;
+
+        // 稳态重复心跳直接静默：同一网络维持 online / offline / cooldown / paused 时不刷屏。
+        if same_phase
+            && same_net
+            && same_conn
+            && (snapshot.phase != "connecting" || same_attempt)
+            && !(snapshot.phase == "failed" && self.message != snapshot.message)
+        {
+            return None;
+        }
+
+        let prev_phase = self.phase.clone();
+        self.phase = snapshot.phase.clone();
+        self.network_key = key;
+        self.authenticated = snapshot.authenticated;
+        self.internet_reachable = snapshot.internet_reachable;
+        self.attempt = snapshot.attempt;
+        self.message = snapshot.message.clone();
+
+        let brief = network_brief(&snapshot.network);
+        let (level, source, msg) = match snapshot.phase.as_str() {
+            "online" => {
+                let auth_recovered = matches!(prev_phase.as_str(), "authenticating" | "verifying")
+                    && snapshot.authenticated;
+                let src = if auth_recovered { "auth" } else { "network" };
+                let text = if auth_recovered {
+                    format!("校园网认证成功，外网已连通 · {brief}")
+                } else if prev_phase.is_empty() {
+                    format!("网络在线 · {brief}")
+                } else if !same_net && !prev_phase.is_empty() {
+                    format!("已切换并连通网络 · {brief}")
+                } else {
+                    format!("网络已恢复在线 · {brief}")
+                };
+                ("success", src, text)
+            }
+            "connecting" => {
+                let target = if snapshot.message.is_empty() {
+                    network_name(&snapshot.network)
+                } else {
+                    snapshot.message.clone()
+                };
+                let text = if snapshot.max_attempts > 1 {
+                    format!(
+                        "正在连接网络 · {target}（第 {}/{} 次尝试）",
+                        snapshot.attempt.max(1),
+                        snapshot.max_attempts
+                    )
+                } else {
+                    format!("正在连接网络 · {target}")
+                };
+                ("info", "wifi", text)
+            }
+            "awaiting-address" => (
+                "info",
+                "wifi",
+                format!(
+                    "已关联无线网络，等待分配 IPv4 地址 · {}",
+                    network_name(&snapshot.network)
+                ),
+            ),
+            "authenticating" => ("info", "auth", format!("正在进行校园网门户认证 · {brief}")),
+            "verifying" => (
+                "info",
+                "auth",
+                format!("认证已提交，正在验证外网连通性 · {brief}"),
+            ),
+            "paused" => (
+                "info",
+                "auth",
+                if snapshot.message.is_empty() {
+                    "自动认证已暂停".into()
+                } else {
+                    snapshot.message.clone()
+                },
+            ),
+            "cancelled" => (
+                "warn",
+                "network",
+                if snapshot.message.is_empty() {
+                    "自动恢复已停止".into()
+                } else {
+                    snapshot.message.clone()
+                },
+            ),
+            "cooldown" => {
+                let wait = snapshot
+                    .next_retry_at
+                    .map(|deadline| {
+                        let secs = deadline
+                            .saturating_sub(netmate_core::model::now())
+                            .div_ceil(1000);
+                        if secs >= 60 {
+                            format!("，约 {} 分钟后重试", secs.div_ceil(60))
+                        } else {
+                            format!("，约 {secs} 秒后重试")
+                        }
+                    })
+                    .unwrap_or_default();
+                let count = snapshot.failures.len();
+                let text = if count > 0 {
+                    format!("全部 {count} 个候选网络均失败，进入重连冷却{wait}")
+                } else {
+                    format!("进入重连冷却{wait}")
+                };
+                ("warn", "network", text)
+            }
+            "failed" => {
+                let detail = if snapshot.message.is_empty() {
+                    "无法完成网络连接或认证".into()
+                } else {
+                    snapshot.message.clone()
+                };
+                ("error", "network", format!("网络恢复失败 · {detail}"))
+            }
+            "network-changed" => ("info", "wifi", format!("检测到网络切换 · {brief}")),
+            "offline" => {
+                let detail = if snapshot.message.is_empty() {
+                    brief.clone()
+                } else {
+                    format!("{} · {brief}", snapshot.message)
+                };
+                ("warn", "network", format!("当前网络离线 · {detail}"))
+            }
+            other => (
+                "info",
+                "network",
+                if snapshot.message.is_empty() {
+                    other.to_string()
+                } else {
+                    format!("{other} · {}", snapshot.message)
+                },
+            ),
+        };
+
+        let mut data = Map::new();
+        data.insert("trigger".into(), json!(trigger));
+        data.insert("phase".into(), json!(snapshot.phase));
+        if !prev_phase.is_empty() {
+            data.insert("previousPhase".into(), json!(prev_phase));
+        }
+        data.insert("requiresAuth".into(), json!(snapshot.requires_auth));
+        data.insert("authenticated".into(), json!(snapshot.authenticated));
+        data.insert(
+            "internetReachable".into(),
+            json!(snapshot.internet_reachable),
+        );
+        if snapshot.max_attempts > 0 {
+            data.insert(
+                "attempt".into(),
+                json!(format!("{}/{}", snapshot.attempt, snapshot.max_attempts)),
+            );
+        }
+        if !snapshot.message.is_empty() {
+            data.insert("statusMessage".into(), json!(snapshot.message));
+        }
+        let net = network_data(&snapshot.network);
+        if !net.is_null() {
+            data.insert("network".into(), net);
+        }
+        if !snapshot.failures.is_empty() {
+            data.insert("failures".into(), json!(snapshot.failures));
+        }
+
+        Some((level, source, msg, Value::Object(data)))
+    }
+}
+
+pub fn network_name(n: &Network) -> String {
+    if let Some(ssid) = n.ssid.as_deref().filter(|s| !s.is_empty()) {
+        ssid.to_string()
+    } else if n.is_wired() {
+        "有线网络".into()
+    } else {
+        "未连接 WiFi".into()
+    }
+}
+
+pub fn band_name(freq: Option<i32>) -> Option<&'static str> {
+    match freq? {
+        5925.. => Some("6GHz"),
+        4900..=5924 => Some("5GHz"),
+        2400..=2500 => Some("2.4GHz"),
+        _ => None,
+    }
+}
+
+pub fn network_brief(n: &Network) -> String {
+    let name = network_name(n);
+    let mut parts = Vec::new();
+    if let Some(ip) = n.ipv4.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(ip.to_string());
+    }
+    if let Some(band) = band_name(n.frequency) {
+        parts.push(band.to_string());
+    }
+    if let Some(rssi) = n.rssi {
+        parts.push(format!("{rssi} dBm"));
+    }
+    if let Some(speed) = n.link_speed.filter(|s| *s > 0) {
+        parts.push(format!("{speed} Mbps"));
+    }
+    if parts.is_empty() {
+        name
+    } else {
+        format!("{name} ({})", parts.join(" · "))
+    }
+}
+
+pub fn network_data(n: &Network) -> Value {
+    let mut m = Map::new();
+    m.insert("enabled".into(), json!(n.enabled));
+    if let Some(v) = &n.ssid {
+        m.insert("ssid".into(), json!(v));
+    }
+    if let Some(v) = &n.bssid {
+        m.insert("bssid".into(), json!(v));
+    }
+    if let Some(v) = &n.security {
+        m.insert("security".into(), json!(v));
+    }
+    if let Some(v) = &n.ipv4 {
+        m.insert("ipv4".into(), json!(v));
+    }
+    if let Some(v) = &n.ipv6 {
+        m.insert("ipv6".into(), json!(v));
+    }
+    if let Some(v) = n.rssi {
+        let percent = ((v + 100) * 100 / 60).clamp(0, 100);
+        m.insert("rssi".into(), json!(format!("{v} dBm ({percent}%)")));
+    }
+    if let Some(v) = n.frequency {
+        m.insert("frequencyMHz".into(), json!(v));
+    }
+    if let Some(v) = n.channel {
+        m.insert("channel".into(), json!(v));
+    }
+    if let Some(v) = n.link_speed.filter(|s| *s > 0) {
+        m.insert("linkSpeedMbps".into(), json!(v));
+    }
+    Value::Object(m)
+}
 
 /// 生产者侧句柄。
 ///
@@ -21,28 +291,19 @@ use std::sync::{
 /// 也不能让网络恢复流程卡在 logger 上。
 #[derive(Clone)]
 pub struct Sink {
-    tx: SyncSender<(String, String)>,
+    tx: SyncSender<LogWrite>,
     dropped: Arc<AtomicUsize>,
 }
 impl Sink {
     /// 启动后台写入线程，并返回可克隆的生产者句柄。
     pub fn new(journal: Arc<Mutex<Journal>>, state: tokio::sync::watch::Sender<Snapshot>) -> Self {
-        let (tx, rx) = sync_channel::<(String, String)>(128);
+        let (tx, rx) = sync_channel::<LogWrite>(128);
         let dropped = Arc::new(AtomicUsize::new(0));
         let count = dropped.clone();
         std::thread::spawn(move || {
             while let Ok(first) = rx.recv() {
-                let mut batch = vec![first];
-                batch.extend(rx.try_iter().take(63));
-                let mut entries: Vec<_> = batch
-                    .into_iter()
-                    .map(|(level, message)| LogWrite {
-                        level,
-                        message,
-                        source: "network".into(),
-                        data: Value::Null,
-                    })
-                    .collect();
+                let mut entries = vec![first];
+                entries.extend(rx.try_iter().take(63));
                 let skipped = count.swap(0, Ordering::Relaxed);
                 if skipped > 0 {
                     entries.push(LogWrite {
@@ -65,11 +326,8 @@ impl Sink {
         Self { tx, dropped }
     }
 
-    /// 写入一条消息；超过 4 KiB 时在 UTF-8 字符边界截断。
-    ///
-    /// 入队前截断可以限制队列内存上限；即使某个平台错误携带了巨大正文，
-    /// 也不会把 128 条队列槽位全部撑满。
-    pub fn write(&self, level: &str, message: &str) {
+    /// 写入一条结构化日志；超过 4 KiB 时在 UTF-8 字符边界截断。
+    pub fn record(&self, level: &str, source: &str, message: &str, data: Value) {
         let mut message = message.to_string();
         if message.len() > 4096 {
             let mut end = 4096;
@@ -78,8 +336,62 @@ impl Sink {
             }
             message.truncate(end);
         }
-        if self.tx.try_send((level.to_string(), message)).is_err() {
+        let entry = LogWrite {
+            level: level.to_string(),
+            source: source.to_string(),
+            message,
+            data,
+        };
+        if self.tx.try_send(entry).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// 兼容旧签名：默认写入 `network` 来源。
+    pub fn write(&self, level: &str, message: &str) {
+        self.record(level, "network", message, Value::Null);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn online_snapshot(ssid: &str, ip: &str) -> Snapshot {
+        Snapshot {
+            phase: "online".into(),
+            message: "互联网可达".into(),
+            authenticated: true,
+            internet_reachable: true,
+            requires_auth: true,
+            network: Network {
+                enabled: true,
+                ssid: Some(ssid.into()),
+                ipv4: Some(ip.into()),
+                rssi: Some(-55),
+                frequency: Some(5200),
+                link_speed: Some(433),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tracker_suppresses_identical_heartbeat_polls() {
+        let mut tracker = LogTracker::default();
+        let s1 = online_snapshot("TUST", "10.48.2.193");
+        let first = tracker.record_transition(&s1, "heartbeat");
+        assert!(first.is_some());
+        assert_eq!(first.unwrap().0, "success");
+
+        // 连续重复心跳状态未变，不再刷屏
+        assert!(tracker.record_transition(&s1, "heartbeat").is_none());
+
+        // 切换到另一个 WiFi 时立即记录
+        let s2 = online_snapshot("TUST-5G", "10.48.3.10");
+        let switched = tracker.record_transition(&s2, "heartbeat");
+        assert!(switched.is_some());
+        assert!(switched.unwrap().2.contains("TUST-5G"));
     }
 }
