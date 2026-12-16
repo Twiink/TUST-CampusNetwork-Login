@@ -345,9 +345,9 @@ async fn run() -> Result<()> {
                     json!({
                         "offlineStreak": offline_streak,
                         "threshold": config.settings.heartbeat_failure_threshold,
-                        "network": logging::network_data(&final_state.network),
-                    }),
-                );
+                       "network": logging::network_data(&final_state.network),
+                   }),
+               );
                }
                if final_state.phase=="network-changed"{next_check=tokio::time::Instant::now()+Duration::from_millis(200);}
                if let Some(deadline)=final_state.next_retry_at{next_check=next_check.min(tokio::time::Instant::now()+Duration::from_millis(deadline.saturating_sub(now())));}
@@ -401,7 +401,7 @@ async fn run() -> Result<()> {
              },
              _=tokio::time::sleep_until(update_at)=>{
               update_at=tokio::time::Instant::now()+Duration::from_secs(86400);
-              if config.settings.auto_update{let available=available.clone();operations.spawn(async move{if let Ok(release)=netmate_core::update::check().await{*available.lock().unwrap()=release;}});}
+              if config.settings.auto_update{let available=available.clone();operations.spawn(async move{if let Ok(release)=check_for_update().await{*available.lock().unwrap()=release;}});}
              },
              Some(call)=requests.recv()=>{
               // 扫描/日志/更新移出主循环。每类任务各有一个信号量闸门，
@@ -429,7 +429,7 @@ async fn run() -> Result<()> {
                 let logs=logs.clone();
                 operations.spawn(async move{
                  let _permit=permit;
-                 let result=netmate_core::update::check().await.map(|release|{
+                 let result=check_for_update().await.map(|release|{
                   match &release {
                    Some(rel)=>logs.record("info","update",&format!("发现新版本 v{}",rel.version),json!({"version":rel.version})),
                    None=>logs.record("info","update","检查更新完成，当前已是最新版本",json!({"currentVersion":env!("CARGO_PKG_VERSION")})),
@@ -459,31 +459,79 @@ async fn run() -> Result<()> {
                match tokio::task::spawn_blocking(move||store_ref.save(&copy)).await {
                 Ok(Ok(())) => {
                  config=next;
-                 let active_session=session.take();
-                 state.send_modify(|s|{s.revision=config.revision;s.paused=true;s.next_retry_at=None;s.phase="paused".into();s.sequence+=1;});
+                 let revision = config.revision;
+                 // 保留最后一次确认的门户地址，供网络暂时中断后的注销重试使用。
+                 let active_session = session.clone();
+                 state.send_modify(|s| {
+                     s.revision = revision;
+                     s.paused = true;
+                     s.next_retry_at = None;
+                     s.phase = "paused".into();
+                     s.message = "自动认证已暂停，正在注销门户会话".into();
+                     s.sequence += 1;
+                 });
                  let platform=platform.clone();
                  let portals=portals.clone();
                  let state=state.clone();
                  let logs=logs.clone();
-                 let fallback_server=config.current_account_id.as_ref().and_then(|id|config.accounts.iter().find(|a|&a.id==id)).map(|a|a.server_url.clone());
+                 let fallback_server = config.current_account_id.as_ref()
+                     .and_then(|id| config.accounts.iter().find(|a| &a.id == id))
+                     .map(|a| a.server_url.clone());
                  operations.spawn(async move {
-                  let result: Result<Value> = async {
-                   let network=platform.snapshot().await?;
-                   let server=active_session.as_ref().filter(|s|s.0==network.key()).map(|s|s.1.clone()).or(fallback_server).ok_or_else(||anyhow::anyhow!("无法确定当前认证服务器"))?;
-                   portals.for_network(&network)?.logout(&server).await?;
-                   logs.record(
-                       "success",
-                       "auth",
-                       &format!("已手动注销校园网认证并暂停自动认证 · {}", logging::network_brief(&network)),
-                       json!({"serverUrl": server, "network": logging::network_data(&network)}),
-                   );
-                   state.send_modify(|s|{s.authenticated=false;s.internet_reachable=false;s.message="已注销，自动认证已暂停".into();s.sequence+=1;});
-                   Ok(json!(true))
-                  }.await;
-                  if let Err(ref err)=result{
-                   logs.record("error","auth",&format!("注销校园网认证失败：{err}"),Value::Null);
-                  }
-                  let _=call.reply.send(result);
+                     let result: Result<()> = async {
+                         let network = platform.snapshot().await?;
+                         let server = active_session
+                             .filter(|session| session.0 == network.key())
+                             .map(|session| session.1)
+                             .or(fallback_server)
+                             .ok_or_else(|| anyhow::anyhow!("无法确定当前认证服务器"))?;
+                         let logged_server = server.clone();
+                         let logged_brief = logging::network_brief(&network);
+                         let logged_network = logging::network_data(&network);
+                         let outcome = portals.for_network(&network)?.logout(&server).await;
+                         if outcome.is_ok() {
+                             logs.record(
+                                 "success",
+                                 "auth",
+                                 &format!("已手动注销校园网认证并暂停自动认证 · {logged_brief}"),
+                                 json!({
+                                     "serverUrl": logged_server,
+                                     "network": logged_network,
+                                 }),
+                             );
+                         }
+                         outcome
+                     }.await;
+                     let message = match &result {
+                         Ok(()) => "已注销门户会话，自动认证已暂停".to_owned(),
+                         Err(error) => {
+                             let reason = netmate_core::journal::redact(&error.to_string());
+                             let message = format!("自动认证已暂停，门户注销未确认：{reason}");
+                             logs.record(
+                                 "warn",
+                                 "auth",
+                                 &format!("注销校园网认证失败：{reason}"),
+                                 json!({ "logoutIncomplete": true }),
+                             );
+                             message
+                         }
+                     };
+                     state.send_if_modified(|s| {
+                         // 如果用户已重新登录，较早的注销响应不能改写新的状态。
+                         if s.revision != revision || !s.paused {
+                             return false;
+                         }
+                         if result.is_ok() {
+                             s.authenticated = false;
+                             s.internet_reachable = false;
+                         }
+                         s.message = message.clone();
+                         s.sequence += 1;
+                         true
+                     });
+                     let _ = call.reply.send(result.map(|()| json!(true)).map_err(|_| {
+                         CommandError { code: LOGOUT_INCOMPLETE.into(), message }.into()
+                     }));
                  });
                 }
                 Ok(Err(error)) => { let _=call.reply.send(Err(error)); }
@@ -624,6 +672,15 @@ fn start_job(
     })
 }
 
+async fn check_for_update() -> Result<Option<netmate_core::update::Release>> {
+    if cfg!(feature = "test-driver") {
+        // 测试驱动使用确定的“已是最新版本”，避免依赖外部更新服务器。
+        Ok(None)
+    } else {
+        netmate_core::update::check().await
+    }
+}
+
 fn journal_request(
     command: Command,
     journal: &Mutex<Journal>,
@@ -642,34 +699,8 @@ fn journal_request(
             Ok(json!(generation))
         }
         Command::ExportLogs { query, format } => {
-            // 导出目录只保留最近一次文件。旧导出可能包含用户以为已经清除的
-            // 敏感信息，不能无限堆积在磁盘上。
-            let export = directory.join("exports");
-            std::fs::create_dir_all(&export)?;
-            for entry in std::fs::read_dir(&export)? {
-                let path = entry?.path();
-                if path.is_file() {
-                    std::fs::remove_file(path)?;
-                }
-            }
-            let path = export.join(format!(
-                "netmate-logs-{}.{}",
-                now(),
-                if format == "json" { "json" } else { "txt" }
-            ));
-            let mut options = std::fs::OpenOptions::new();
-            options.create_new(true).write(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let file = options.open(&path)?;
-            if let Err(error) = journal.export(&query, std::io::BufWriter::new(file), &format) {
-                let _ = std::fs::remove_file(&path);
-                return Err(error);
-            }
-            Ok(json!({"path":path}))
+            let path = logging::export(&journal, directory, &query, &format)?;
+            Ok(json!({"path": path}))
         }
         _ => unreachable!(),
     }
