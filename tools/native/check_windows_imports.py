@@ -45,7 +45,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binaries', type=Path)
     args = parser.parse_args()
-    for name in ('netmate-agent.exe', 'netmate-ui.exe'):
+    for name in ('netmate-agent.exe', 'netmate-cli.exe', 'netmate-ui.exe'):
         names = imports(args.binaries / name)
         external = [name for name in names if name.startswith(('vcruntime', 'msvcp', 'concrt', 'msvcr'))]
         if external:

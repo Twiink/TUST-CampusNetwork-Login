@@ -121,6 +121,13 @@ pub async fn request(command: Command) -> Result<serde_json::Value> {
         bail!("后台协议版本不一致")
     }
     if let Some(error) = response.error {
+        if let Some(code) = response.error_code {
+            return Err(CommandError {
+                code,
+                message: error,
+            }
+            .into());
+        }
         bail!("{error}")
     }
     response

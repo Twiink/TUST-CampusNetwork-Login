@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use std::{io::Write, path::Path};
 const RETENTION: u64 = 7 * 24 * 3600 * 1000;
 const BUDGET: u64 = 20 * 1024 * 1024;
+pub const JSON_EXPORT_HEADER: &str = "{\"app\":\"NetMate\",\"version\":\"";
+pub const TEXT_EXPORT_HEADER: &str = "NetMate ";
 
 /// 持有 SQLite 连接，并维护用于清理的内存字节统计。
 pub struct Journal {
@@ -270,13 +272,13 @@ impl Journal {
         if format == "json" {
             write!(
                 writer,
-                "{{\"app\":\"NetMate\",\"version\":\"{}\",\"entries\":[",
+                "{JSON_EXPORT_HEADER}{}\",\"entries\":[",
                 env!("CARGO_PKG_VERSION")
             )?;
         } else {
             writeln!(
                 writer,
-                "NetMate {} / {} / {}",
+                "{TEXT_EXPORT_HEADER}{} / {} / {}",
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
                 std::env::consts::ARCH
