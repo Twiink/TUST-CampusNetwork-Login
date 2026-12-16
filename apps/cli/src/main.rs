@@ -445,21 +445,21 @@ impl CliError {
 }
 
 fn is_backend_unavailable(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause.downcast_ref::<io::Error>().is_some_and(|error| {
-            matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            )
-        })
-    })
+    has_io_error_kind(
+        error,
+        &[io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused],
+    )
 }
 
 fn is_backend_timeout(error: &anyhow::Error) -> bool {
+    has_io_error_kind(error, &[io::ErrorKind::TimedOut])
+}
+
+fn has_io_error_kind(error: &anyhow::Error, kinds: &[io::ErrorKind]) -> bool {
     error.chain().any(|cause| {
         cause
             .downcast_ref::<io::Error>()
-            .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
+            .is_some_and(|error| kinds.contains(&error.kind()))
     })
 }
 
@@ -565,7 +565,7 @@ async fn dispatch(cli: &Cli) -> Result<Value, CliError> {
             AgentCommands::Stop => {
                 confirm(cli, "退出 NetMate 后台，停止自动认证和网络恢复")?;
                 request(IpcCommand::Quit).await?;
-                wait_for_agent_stop().await?;
+                wait_for_agent_stop(async || ipc::connect().await.map(drop)).await?;
                 Ok(json!({"running": false, "action": "stopped"}))
             }
         },
@@ -1150,14 +1150,19 @@ async fn request_with_deadline(command: IpcCommand) -> anyhow::Result<Value> {
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "等待后台响应超时"))?
 }
 
-async fn wait_for_agent_stop() -> Result<(), CliError> {
+async fn wait_for_agent_stop(
+    mut probe: impl AsyncFnMut() -> anyhow::Result<()>,
+) -> Result<(), CliError> {
     let wait = async {
         loop {
-            match ipc::connect().await {
+            match probe().await {
                 Err(error) if is_backend_unavailable(&error) => return Ok(()),
+                // Unix 套接字可能在 connect 期间关闭。继续探测，直到端点确实不可用。
+                Err(error) if has_io_error_kind(&error, &[io::ErrorKind::ConnectionReset]) => {}
                 Err(error) => return Err(CliError::backend(&error)),
-                Ok(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                Ok(()) => {}
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
     tokio::time::timeout(Duration::from_secs(3), wait)
@@ -2066,5 +2071,23 @@ mod tests {
             let err = anyhow::anyhow!(msg);
             assert_eq!(CliError::backend(&err).code, "CONFIG_INVALID");
         }
+    }
+
+    #[test]
+    fn agent_stop_waits_for_the_endpoint_to_close_after_a_connection_reset() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut probes = [
+            Err(io::Error::from(io::ErrorKind::ConnectionReset).into()),
+            Ok(()),
+            Err(io::Error::from(io::ErrorKind::NotFound).into()),
+        ]
+        .into_iter();
+        runtime
+            .block_on(wait_for_agent_stop(async || probes.next().unwrap()))
+            .unwrap();
+        assert_eq!(probes.len(), 0);
     }
 }
