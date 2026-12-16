@@ -16,6 +16,24 @@ pub const VERSION: u32 = 1;
 /// 单帧硬上限（2 MiB）。读取长度后、分配缓冲区前就会检查，防止恶意帧撑爆内存。
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 
+/// 自动认证已暂停，但没有收到门户注销成功的确认。
+pub const LOGOUT_INCOMPLETE: &str = "LOGOUT_INCOMPLETE";
+
+/// 带有可供客户端处理的错误码，显示给用户的消息仍沿用 IPC 脱敏流程。
+#[derive(Debug)]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
 /// 后台代理支持的命令。
 ///
 /// 只读命令（`Snapshot`、`Config`、`Logs`）不得触发恢复轮次；修改配置或认证
@@ -103,10 +121,24 @@ impl Request {
 pub struct Response {
     pub version: u32,
     pub id: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_result",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+fn deserialize_result<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // 结果缺失由 default 处理。显式 null 表示命令成功，但没有可返回的值。
+    Value::deserialize(deserializer).map(Some)
 }
 
 impl Response {
@@ -117,13 +149,39 @@ impl Response {
                 id,
                 result: Some(v),
                 error: None,
+                error_code: None,
             },
             Err(e) => Self {
                 version: VERSION,
                 id,
                 result: None,
                 error: Some(redact(&e.to_string())),
+                error_code: e.downcast_ref::<CommandError>().map(|e| e.code.clone()),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn response_distinguishes_a_null_result_from_a_missing_result() {
+        let serialized = serde_json::to_value(Response::from_result(1, Ok(Value::Null))).unwrap();
+        assert_eq!(
+            serialized,
+            json!({"version": VERSION, "id": 1, "result": null})
+        );
+        let response: Response = serde_json::from_value(serialized).unwrap();
+        assert_eq!(response.result, Some(Value::Null));
+
+        let legacy: Response = serde_json::from_value(json!({
+            "version": VERSION, "id": 1, "error": "后台操作失败"
+        }))
+        .unwrap();
+        assert!(legacy.result.is_none());
+        assert!(legacy.error_code.is_none());
     }
 }
