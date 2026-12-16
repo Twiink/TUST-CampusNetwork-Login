@@ -3,11 +3,11 @@ import NetMateIPC
 
 // MARK: 渲染入口、常驻主控柱与运行状态页
 extension App {
-    func scrolled(in parent: NSView) -> (NSScrollView, NSStackView) {
+    func scrolled(in parent: NSView, showsScroller: Bool = true) -> (NSScrollView, NSStackView) {
         let content = TopAlignedStack(); content.orientation = .vertical; content.alignment = .leading; content.spacing = 22
         content.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 24, right: 0)
         content.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
+        let scroll = NSScrollView(); scroll.hasVerticalScroller = showsScroller; scroll.drawsBackground = false
         scroll.autohidesScrollers = true
         scroll.documentView = content; scroll.translatesAutoresizingMaskIntoConstraints = false
         parent.addSubview(scroll)
@@ -38,12 +38,13 @@ extension App {
         logRequest += 1; entries = []; table = nil; logCount = nil; logEmpty = nil
         home = nil; homeSignature = ""; countdowns = []; updateLabel = nil; updateActions = nil
         changeHandlers = [:]; pageScroll = nil
+        wifiQuickAdd = nil; wifiQuickIdentity = nil
         pageHost.subviews.forEach { $0.removeFromSuperview() }
         for (name, item) in navigation { item.selectedPage = name == page }
         renderedPage = page
         refreshDock()
         if page == "日志" { logsPage(); return }
-        let (scroll, content) = scrolled(in: pageHost)
+        let (scroll, content) = scrolled(in: pageHost, showsScroller: page == "运行状态")
         if page == "配置设置" {
             let titleRow = pageTitle("配置设置")
             tag("修改后立即保存并生效", in: titleRow, size: 12.5, color: NetMateColors.secondary)

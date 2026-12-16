@@ -15,6 +15,7 @@ mod controls;
 mod home;
 mod logs;
 mod settings;
+mod settings_dialog;
 use about::*;
 use appearance::{Badge, Btn, Font, Ink, Look, Palette, Shape, Surface, scale};
 use controls::*;
@@ -38,7 +39,7 @@ use windows::{
             LibraryLoader::GetModuleHandleW,
             SystemServices::{SS_NOPREFIX, SS_OWNERDRAW},
         },
-        UI::{Controls::*, HiDpi::*, WindowsAndMessaging::*},
+        UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::{PCWSTR, PWSTR, w},
 };
@@ -56,8 +57,6 @@ const HOME: u16 = 1;
 const LOGS: u16 = 4;
 const SETTINGS: u16 = 5;
 const ABOUT: u16 = 6;
-const ACCOUNT: u16 = 7;
-const WIFI: u16 = 8;
 const DETAIL: u16 = 9;
 const REPLY: u32 = WM_APP + 20;
 /// Button clicks run after the notification returns, so an action may rebuild the page.
@@ -86,6 +85,7 @@ struct Ui {
     /// Wheel delta below one scroll step, kept for precision touchpads.
     wheel_rest: i32,
     layout_scale: f64,
+    layout_height: i32,
     fonts: [isize; appearance::FONT_COUNT],
     ground_brush: isize,
     input_brush: isize,
@@ -95,13 +95,12 @@ struct Ui {
     next: Option<String>,
     log_generation: u64,
     detail: Value,
-    edit: Value,
     drafts: HashMap<String, String>,
     edit_keys: HashMap<u16, String>,
+    number_edits: HashMap<&'static str, u64>,
     sizing: bool,
     edits: Vec<Edit>,
     saving: bool,
-    clear_on_save: Vec<String>,
     scan: Value,
     scanning: bool,
     update: Value,
@@ -258,6 +257,7 @@ pub fn run() {
             scroll: 0,
             wheel_rest: 0,
             layout_scale: 1.0,
+            layout_height: 0,
             fonts: [0; appearance::FONT_COUNT],
             ground_brush: 0,
             input_brush: 0,
@@ -267,13 +267,12 @@ pub fn run() {
             next: None,
             log_generation: 0,
             detail: Value::Null,
-            edit: Value::Null,
             drafts: HashMap::new(),
             edit_keys: HashMap::new(),
+            number_edits: HashMap::new(),
             sizing: false,
             edits: vec![],
             saving: false,
-            clear_on_save: vec![],
             scan: Value::Null,
             scanning: false,
             update: json!({}),
@@ -308,7 +307,7 @@ pub fn run() {
             WINDOW_EX_STYLE::default(),
             w!("NetMateNativeUi"),
             w!("NetMate"),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             scale(1140, system_dpi)
@@ -366,6 +365,8 @@ pub fn run() {
             if !IsDialogMessageW(h, &message).as_bool() {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
+            } else if message.message == WM_KEYDOWN && message.wParam.0 == VK_TAB.0 as usize {
+                reveal_focused_control(h);
             }
         }
     }
@@ -401,11 +402,31 @@ unsafe fn delete_fonts(old: Vec<isize>) {
 unsafe fn position_children(h: HWND) {
     layout_children(h, false)
 }
+
+unsafe fn reveal_focused_control(h: HWND) {
+    let Some(control) = find(GetFocus()).filter(|control| !control.fixed) else {
+        return;
+    };
+    let rect = client(h);
+    let changed = {
+        let mut s = ui();
+        let top = TOP + control.y;
+        let bottom = top + control.height;
+        let height = rect.bottom * 96 / s.dpi as i32;
+        let scroll = s
+            .scroll
+            .clamp((bottom - height).min(top).max(0), top.max(0));
+        std::mem::replace(&mut s.scroll, scroll) != scroll
+    };
+    if changed {
+        layout_children(h, true);
+    }
+}
 /// `scrolled` means only the offset changed: the rail and its fixed controls stay where
 /// they are, so they are neither moved nor repainted.
 unsafe fn layout_children(h: HWND, scrolled: bool) {
     let rect = client(h);
-    let (controls, dpi, scroll, max) = {
+    let (controls, dpi, scroll) = {
         let mut s = ui();
         let height = rect.bottom * 96 / s.dpi as i32;
         let max = s
@@ -419,7 +440,7 @@ unsafe fn layout_children(h: HWND, scrolled: bool) {
             + TOP
             + 40;
         s.scroll = s.scroll.clamp(0, (max - height).max(0));
-        (s.children.clone(), s.dpi, s.scroll, max)
+        (s.children.clone(), s.dpi, s.scroll)
     };
     let _ = SendMessageW(h, WM_SETREDRAW, Some(WPARAM(0)), None);
     let moving: Vec<&Control> = controls.iter().filter(|c| !(scrolled && c.fixed)).collect();
@@ -428,6 +449,18 @@ unsafe fn layout_children(h: HWND, scrolled: bool) {
     for c in &moving {
         let (x, y, width, height) = place(c, rect, dpi, scroll);
         let target = HWND(c.handle as *mut _);
+        if !scrolled && matches!(c.kind, Kind::List | Kind::ReadOnly) {
+            // Keep native scroll and keyboard handling inside the control, outside the visible region.
+            let clip = CreateRectRgn(
+                0,
+                0,
+                width - GetSystemMetricsForDpi(SM_CXVSCROLL, dpi),
+                height,
+            );
+            if SetWindowRgn(target, Some(clip), false) == 0 {
+                let _ = DeleteObject(clip.into());
+            }
+        }
         let flags = SWP_NOZORDER | SWP_NOACTIVATE;
         batch = match batch {
             Some(pending) => DeferWindowPos(pending, target, None, x, y, width, height, flags).ok(),
@@ -441,16 +474,6 @@ unsafe fn layout_children(h: HWND, scrolled: bool) {
         let _ = EndDeferWindowPos(pending);
     }
     let _ = SendMessageW(h, WM_SETREDRAW, Some(WPARAM(1)), None);
-    let info = SCROLLINFO {
-        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-        nMin: 0,
-        nMax: max.saturating_sub(1),
-        nPage: (rect.bottom * 96 / dpi as i32).max(1) as u32,
-        nPos: scroll,
-        ..Default::default()
-    };
-    SetScrollInfo(h, SB_VERT, &info, true);
     // Scrolling repaints the content only; the rail (and its software-drawn toggle) is unchanged.
     let content = RECT {
         left: if scrolled {
@@ -469,7 +492,6 @@ unsafe fn layout_children(h: HWND, scrolled: bool) {
 }
 fn page_group(page: u16) -> u16 {
     match page {
-        ACCOUNT | WIFI => SETTINGS,
         DETAIL => LOGS,
         other => other,
     }
@@ -493,6 +515,7 @@ unsafe fn render(h: HWND) {
         s.combo_focus = 0;
         s.next_id = FIRST_ACTION;
         s.layout_scale = appearance::content_scale(rect.right, s.dpi);
+        s.layout_height = rect.bottom;
         if s.rendered != s.page {
             s.scroll = 0;
         }
@@ -512,8 +535,6 @@ unsafe fn render(h: HWND) {
         SETTINGS => settings_page(h),
         LOGS => logs_page(h),
         DETAIL => detail_page(h),
-        ACCOUNT => account_editor(h),
-        WIFI => wifi_editor(h),
         _ => about_page(h),
     }
     let signature = home_signature();
@@ -853,9 +874,16 @@ unsafe fn on_command(h: HWND, id: u16, code: u32) {
         if let Some(key) = key {
             let value = text(h, id);
             set_draft(&key, &value);
-        }
-        if NUMBERS.iter().any(|(n, ..)| *n == id) {
-            SetTimer(Some(h), 2, 600, None);
+            if let Some((_, key, min, max)) =
+                NUMBERS.into_iter().find(|(control, ..)| *control == id)
+            {
+                if let Ok(number) = value.trim().parse::<u64>() {
+                    ui().number_edits.insert(key, number.clamp(min, max));
+                } else {
+                    ui().number_edits.remove(key);
+                }
+                SetTimer(Some(h), 2, 600, None);
+            }
         }
         return;
     }
@@ -868,6 +896,7 @@ unsafe fn on_command(h: HWND, id: u16, code: u32) {
     }
     match id {
         901 => on_theme(h),
+        DETAIL if ui().page == LOGS => go(h, DETAIL),
         1 | 4 | 5 | 6 => {
             if id == LOGS {
                 let mut s = ui();
@@ -914,12 +943,12 @@ unsafe fn on_state(h: HWND, v: Value) {
         let _ = DestroyWindow(h);
         return;
     }
-    let (stale, refresh, reload_config, clear_feedback) = {
+    let (stale, refresh, reload_config, clear_feedback, connection_changed) = {
         let mut s = ui();
         let prev_seq = s.state["sequence"].as_u64().unwrap_or(0);
         let next_seq = v["sequence"].as_u64().unwrap_or(0);
         if prev_seq > 0 && next_seq > 0 && next_seq < prev_seq {
-            (true, None, false, false)
+            (true, None, false, false, false)
         } else {
             let refresh = s.page == LOGS
                 && s.query.cursor.is_none()
@@ -929,12 +958,17 @@ unsafe fn on_state(h: HWND, v: Value) {
                 && v["revision"].is_u64()
                 && v["revision"] != s.config["revision"];
             let clear_feedback = s.feedback.contains("后台连接");
+            let connection_changed = s.page == SETTINGS
+                && ["ssid", "bssid", "security"]
+                    .into_iter()
+                    .any(|key| s.state["network"][key] != v["network"][key]);
             s.state = v;
             (
                 false,
                 refresh.then(|| s.query.clone()),
                 reload_config,
                 clear_feedback,
+                connection_changed,
             )
         }
     };
@@ -945,6 +979,9 @@ unsafe fn on_state(h: HWND, v: Value) {
         feedback(h, "");
     }
     refresh_home(h);
+    if connection_changed {
+        render(h);
+    }
     if reload_config {
         send(Command::Config);
     }
@@ -964,7 +1001,11 @@ unsafe fn on_error(h: HWND, command: Option<Command>, error: &str) {
         );
         if flags.0 {
             s.saving = false;
-            s.clear_on_save.clear();
+            for (_, key, ..) in NUMBERS {
+                if !s.number_edits.contains_key(key) {
+                    s.drafts.remove(key);
+                }
+            }
         }
         if flags.1 {
             s.scanning = false;
@@ -976,6 +1017,9 @@ unsafe fn on_error(h: HWND, command: Option<Command>, error: &str) {
         flags
     };
     feedback(h, error);
+    if page == LOGS && matches!(command, Some(Command::Logs(_))) {
+        log_status(h, None);
+    }
     if saving {
         send(Command::Config);
     }
@@ -995,9 +1039,17 @@ unsafe fn on_reply(h: HWND, command: Command, value: Value) {
                 s.config = value;
                 if saved {
                     s.saving = false;
-                    let prefixes: Vec<String> = std::mem::take(&mut s.clear_on_save);
-                    s.drafts
-                        .retain(|key, _| !prefixes.iter().any(|p| key.starts_with(p.as_str())));
+                }
+                for (_, key, min, max) in NUMBERS {
+                    if s.drafts
+                        .get(key)
+                        .and_then(|raw| raw.trim().parse::<u64>().ok())
+                        .is_some_and(|value| {
+                            s.config["settings"][key].as_u64() == Some(value.clamp(min, max))
+                        })
+                    {
+                        s.drafts.remove(key);
+                    }
                 }
                 s.page
             };
@@ -1321,21 +1373,25 @@ unsafe fn list_notify(h: HWND, l: LPARAM) -> LRESULT {
             draw.clrTextBk = p.ground;
             return LRESULT(CDRF_DODEFAULT as isize);
         }
-    } else if header.code == NM_DBLCLK || header.code == NM_RETURN {
+    } else if header.code == NM_CLICK || header.code == NM_RETURN {
         let list = header.hwndFrom;
-        let index = SendMessageW(
-            list,
-            LVM_GETNEXTITEM,
-            Some(WPARAM(usize::MAX)),
-            Some(LPARAM(LVNI_SELECTED as isize)),
-        )
-        .0;
+        let index = if header.code == NM_CLICK {
+            (*(l.0 as *const NMITEMACTIVATE)).iItem as isize
+        } else {
+            SendMessageW(
+                list,
+                LVM_GETNEXTITEM,
+                Some(WPARAM(usize::MAX)),
+                Some(LPARAM(LVNI_SELECTED as isize)),
+            )
+            .0
+        };
         let entry = (index >= 0)
             .then(|| ui().rows.get(index as usize).cloned())
             .flatten();
         if let Some(entry) = entry {
             ui().detail = entry;
-            go(h, DETAIL);
+            let _ = PostMessageW(Some(h), ACTION, WPARAM(DETAIL as usize), LPARAM(0));
         }
     }
     LRESULT(0)
@@ -1388,7 +1444,12 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             let (sizing, stale, page) = {
                 let s = ui();
                 let k = appearance::content_scale(client(h).right, s.dpi);
-                (s.sizing, (k - s.layout_scale).abs() > 0.01, s.page)
+                let resized_logs = s.page == LOGS && client(h).bottom != s.layout_height;
+                (
+                    s.sizing,
+                    (k - s.layout_scale).abs() > 0.01 || resized_logs,
+                    s.page,
+                )
             };
             // Text wrapping is measured at render time; pages without typed input re-flow.
             if !sizing && stale && matches!(page, HOME | ABOUT | LOGS) {
@@ -1417,34 +1478,17 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             delete_fonts(old);
             LRESULT(0)
         }
-        WM_VSCROLL | WM_MOUSEWHEEL => {
-            let mut info = SCROLLINFO {
-                cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-                fMask: SIF_ALL,
-                ..Default::default()
-            };
-            let _ = GetScrollInfo(h, SB_VERT, &mut info);
-            let delta = if message == WM_MOUSEWHEEL {
-                // Precision touchpads send fractions of a 120 notch; keep the remainder.
+        WM_MOUSEWHEEL => {
+            let delta = {
                 let mut s = ui();
                 let total = s.wheel_rest - ((w.0 >> 16) as i16 as i32) * 72;
                 s.wheel_rest = total % 120;
                 total / 120
-            } else {
-                match w.0 as u16 as i32 {
-                    x if x == SB_LINEUP.0 => -36,
-                    x if x == SB_LINEDOWN.0 => 36,
-                    x if x == SB_PAGEUP.0 => -360,
-                    x if x == SB_PAGEDOWN.0 => 360,
-                    x if x == SB_THUMBTRACK.0 => info.nTrackPos - info.nPos,
-                    _ => 0,
-                }
             };
-            {
-                let mut s = ui();
-                s.scroll = (s.scroll + delta).clamp(0, (info.nMax - info.nPage as i32 + 1).max(0));
+            if delta != 0 {
+                ui().scroll += delta;
+                layout_children(h, true);
             }
-            layout_children(h, true);
             LRESULT(0)
         }
         WM_TIMER => {
@@ -1454,7 +1498,7 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
                 check_hover(h);
             } else if w.0 == 2 {
                 let _ = KillTimer(Some(h), 2);
-                save_numbers(h);
+                save_numbers();
             } else {
                 let (page, poll) = {
                     let mut s = ui();

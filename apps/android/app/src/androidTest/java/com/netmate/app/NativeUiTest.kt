@@ -35,19 +35,26 @@ class NativeUiTest {
             toggle.click()
             assertNotNull(device.wait(Until.findObject(By.desc(nextSwitch)),5000))
             // The home page shows one of the HomeScreen branches, depending on the emulator WiFi.
-            for((page,ready)in listOf("运行状态" to Pattern.compile("网络状态|当前 WiFi|未连接 WiFi|正在获取网络状态"),"配置设置" to Pattern.compile("通用设置"),"运行日志" to Pattern.compile("筛选"))){
+            for((page,ready)in listOf("运行状态" to Pattern.compile("网络状态|当前 WiFi|未连接 WiFi|正在获取网络状态"),"配置设置" to Pattern.compile("校园网账号"),"运行日志" to Pattern.compile("筛选"),"关于" to Pattern.compile("检查更新"))){
                 device.findObject(By.desc(page)).click()
                 assertNotNull(device.wait(Until.findObject(By.text(ready)),5000))
                 assertTrue(device.takeScreenshot(java.io.File(screenshots,"$theme-$page.png")))
             }
         }
         device.findObject(By.desc("配置设置")).click()
-        assertNotNull(device.wait(Until.findObject(By.text("通用设置")),5000))
+        val addAccount = device.wait(Until.findObject(By.text("添加账号")), 5000)
+        assertNotNull(addAccount)
+        addAccount.click()
+        assertNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText").desc("学号 / 用户名")), 5000))
+        device.pressBack()
+        assertNotNull(device.wait(Until.findObject(By.text("校园网账号")), 5000))
         // A theme change must keep the Activity/Binder connection and the current page.
         var activity:android.app.Activity?=null
         instrumentation.runOnMainSync{activity=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).single()}
         assertTrue(UiScrollable(UiSelector().scrollable(true)).scrollIntoView(UiSelector().description("心跳间隔（秒）")))
-        device.findObject(By.desc("心跳间隔（秒）")).text="47"
+        val interval = device.findObject(By.desc("心跳间隔（秒）"))
+        assertEquals("android.widget.EditText", interval.className)
+        interval.text="47"
         device.findObject(By.desc("切换至白天模式")).click()
         assertNotNull(device.wait(Until.findObject(By.desc("切换至黑夜模式")),5000))
         assertEquals("47",device.findObject(By.desc("心跳间隔（秒）")).text)
@@ -60,7 +67,7 @@ class NativeUiTest {
             // A rapid Home/reopen can retain the scroll position without stopping
             // the Activity. The first configuration card can be outside the viewport.
             UiScrollable(UiSelector().scrollable(true)).scrollToBeginning(8)
-            assertNotNull(device.wait(Until.findObject(By.text("通用设置")), 5000))
+            assertNotNull(device.wait(Until.findObject(By.text("校园网账号")), 5000))
             assertNotNull(device.findObject(By.desc("切换至黑夜模式")))
         }
     }

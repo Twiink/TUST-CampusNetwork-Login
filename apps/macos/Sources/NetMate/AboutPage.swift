@@ -3,53 +3,70 @@ import NetMateIPC
 
 // MARK: 关于
 extension App {
-    /// Prototype layout: a version card beside the name, then 核心功能 | 更新检查 and 项目信息.
-    // MARK: - 关于页
-    // 版本、更新状态和项目信息来自快照；下载期间由 pollUpdate 轮询，
-    // 安装动作必须交给后台校验和 OS，不在窗口进程内直接替换 App。
-
     func aboutPage(_ content: NSStackView) {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.0"
-        let hero = box(.vertical, in: content, padding: insets(18, 20), spacing: 4, fill: NetMateColors.field, stroke: NetMateColors.line, radius: 12)
-        let titleRow = hstack(10, in: hero.content)
-        tag("NetMate", in: titleRow, size: 22, weight: .bold, color: NetMateColors.heading)
-        let ver = badge("v\(version)", NetMateColors.text, border: NetMateColors.dockBorder, in: titleRow)
-        ver.fill = NetMateColors.ground
-        tag("天津科技大学校园网自动认证与跨平台 WiFi 守护工具", in: hero.content, size: 12.5, color: NetMateColors.secondary)
-        // Two equal columns: 核心功能 | 更新检查 and 项目信息.
-        let columns = hstack(32, in: content, fill: true)
-        columns.distribution = .fillEqually; columns.alignment = .top
-        let left = vstack(0, in: columns, fill: false)
-        let features = section("核心功能", in: left).content
-        for item in ["WiFi 自动重连（三阶段优先级切换）", "校园网认证自动登录", "多账户管理", "网络状态监控", "心跳检测与断线重连"] {
-            let line = hairRow(in: features, padding: insets(4, 0), spacing: 10, minHeight: 40)
-            icon("checkmark", size: 13, color: NetMateColors.ok, in: line.content)
-            tag(item, in: line.content, size: 14)
-        }
-        let side = vstack(24, in: columns, fill: false)
-        let updates = section("更新检查", in: side).content
-        let updateRow = hairRow(in: updates, padding: insets(4, 0), spacing: 12, minHeight: 42)
-        let status = text("", in: updateRow.content, size: 14, color: NetMateColors.secondary)
-        status.setContentHuggingPriority(.init(1), for: .horizontal)
+        let hero = vstack(8, in: content)
+        hero.alignment = .centerX
+        let mark = NSImageView(image: NSApp.applicationIconImage)
+        mark.imageScaling = .scaleProportionallyUpOrDown
+        hero.addArrangedSubview(mark)
+        mark.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        mark.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        let title = hstack(10, in: hero)
+        tag("NetMate", in: title, size: 28, weight: .bold, color: NetMateColors.heading)
+        badge("v\(version)", NetMateColors.text, border: NetMateColors.dockBorder, in: title)
+        text("天津科技大学校园网自动认证与跨平台 WiFi 守护工具", in: hero, size: 13, color: NetMateColors.secondary, center: true)
+        text("macOS 原生客户端 · AppKit · 本地守护架构", in: hero, size: 12, color: NetMateColors.secondary, center: true)
+
+        let group = box(.vertical, in: content, padding: insets(6, 16), spacing: 0, fill: NetMateColors.ground,
+                        stroke: NetMateColors.line, radius: 12).content
+        let updateRow = hairRow(in: group, padding: insets(10, 0), minHeight: 54)
+        let copy = vstack(2, in: updateRow.content, fill: false)
+        copy.setContentHuggingPriority(.init(1), for: .horizontal)
+        tag("软件更新", in: copy, size: 14, weight: .semibold)
+        let status = text("", in: copy, size: 12.5, color: NetMateColors.secondary)
         let actions = hstack(8, in: updateRow.content)
-        updateLabel = status; updateActions = actions
+        updateLabel = status
+        updateActions = actions
         updateView()
-        let links = section("项目信息", in: side).content
-        let linkRow = hairRow(in: links, padding: insets(4, 0), spacing: 24, minHeight: 42)
-        for (title, url) in [("GitHub 仓库", "https://github.com/Twiink/TUST-CampusNetwork-Login"),
-                             ("问题反馈", "https://github.com/Twiink/TUST-CampusNetwork-Login/issues")] {
-            let link = NSButton(title: title, target: nil, action: nil)
-            link.isBordered = false
-            link.attributedTitle = NSAttributedString(string: title, attributes: [.foregroundColor: NetMateColors.goldText, .font: NSFont.systemFont(ofSize: 14, weight: .semibold)])
-            link.setAccessibilityLabel(title); link.toolTip = url
-            bind(link) { if let target = URL(string: url) { _ = NSWorkspace.shared.open(target) } }
-            linkRow.content.addArrangedSubview(link)
+
+        let repository = "https://github.com/Twiink/TUST-CampusNetwork-Login"
+        for (name, desc, title, url) in [
+            ("开源仓库", "GitHub · TUST-CampusNetwork-Login", "访问仓库", repository),
+            ("问题反馈", "提交问题报告或功能建议", "前往反馈", repository + "/issues"),
+        ] {
+            let row = hairRow(in: group, padding: insets(10, 0), minHeight: 54)
+            let copy = vstack(2, in: row.content, fill: false)
+            copy.setContentHuggingPriority(.init(1), for: .horizontal)
+            tag(name, in: copy, size: 14, weight: .semibold)
+            text(desc, in: copy, size: 12.5, color: NetMateColors.secondary)
+            button(title, in: row.content) {
+                if let link = URL(string: url) { _ = NSWorkspace.shared.open(link) }
+            }.toolTip = url
         }
-        let quitRow = hairRow(in: links, padding: insets(4, 0), spacing: 12, minHeight: 42)
-        let copyright = text("© 2026 NetMate. All rights reserved.", in: quitRow.content, size: 12.5, color: NetMateColors.secondary)
-        copyright.setContentHuggingPriority(.init(1), for: .horizontal)
-        button("退出 NetMate", in: quitRow.content) { [weak self] in self?.request("quit") }.destructive = true
+
+        let capabilities = [
+            ("三阶段自动重连", "断线按优先级依次重连，失败后进入冷却期"),
+            ("校园网无感认证", "识别门户网络并按账号顺序自动登录"),
+            ("心跳检测与守护", "定时检查网络连通性，掉线后恢复连接"),
+            ("实时指标与日志", "查看信号、速率与最近 7 天的运行记录"),
+        ]
+        let cards = capabilities.map { title, description in
+            let card = NetMateBox(.vertical, padding: insets(10, 14), spacing: 4, topAligned: true)
+            card.fill = NetMateColors.field
+            card.stroke = NetMateColors.line
+            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
+            tag(title, in: card.content, size: 14, weight: .semibold)
+            text(description, in: card.content, size: 12, color: NetMateColors.secondary)
+            return card
+        }
+        grid(cards, columns: 2, in: content)
+        let footer = hstack(12, in: content, fill: true)
+        tag("© 2026 NetMate", in: footer, size: 12.5, color: NetMateColors.secondary)
+        spacer(in: footer)
+        button("退出 NetMate", in: footer) { [weak self] in self?.request("quit") }.destructive = true
     }
+
     /// About page update row; the agent's update state decides which actions are offered.
     func updateView() {
         guard let label = updateLabel, let actions = updateActions else { return }

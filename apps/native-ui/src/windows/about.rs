@@ -3,108 +3,147 @@
 
 use super::*;
 
-/// 关于页：版本号、签名更新状态和项目链接。
+/// 关于页：品牌信息、软件更新、项目链接与功能概览。
 pub(super) unsafe fn about_page(h: HWND) {
-    // Clean monochrome About header (Control Dock style).
-    surface(0, 0, CW, 88, Surface::Field);
-    let name_w = width_of("NetMate", Font::Title) + 12;
+    surface(CW / 2 - 28, 0, 56, 56, Surface::Field);
     label(
         h,
         0,
-        (20, 16, name_w, 30),
-        "NetMate",
-        single(Font::Title, Ink::Text),
+        (CW / 2 - 15, 13, 30, 30),
+        "",
+        Look {
+            shape: Shape::Icon(1, Ink::Text),
+            ..Default::default()
+        },
     );
     let version = concat!("v", env!("CARGO_PKG_VERSION"));
-    badge(h, 20 + name_w, 20, version, Badge::Auth);
+    let name_width = width_of("NetMate", Font::Name) + 8;
+    let version_width = width_of(version, Font::Tiny) + 16;
+    let left = (CW - name_width - version_width - 10) / 2;
     label(
         h,
         0,
-        (20, 52, CW - 40, 20),
-        "天津科技大学校园网自动认证与跨平台 WiFi 守护工具",
-        single(Font::Small, Ink::Secondary),
+        (left, 64, name_width, 44),
+        "NetMate",
+        single(Font::Name, Ink::Text),
     );
-    let top = 88 + 24;
-    // Left column: core features.
-    let mut y = heading(h, 0, top, COL, "核心功能", "");
-    for item in [
-        "WiFi 自动重连（三阶段优先级切换）",
-        "校园网认证自动登录",
-        "多账户管理",
-        "网络状态监控",
-        "心跳检测与断线重连",
-    ] {
-        label(
-            h,
-            0,
-            (0, y + 12, 16, 16),
-            "",
-            Look {
-                shape: Shape::Glyph(3, Ink::Ok),
-                ..Default::default()
-            },
-        );
-        label(
-            h,
-            0,
-            (26, y + 9, COL - 26, 22),
-            item,
-            single(Font::Normal, Ink::Text),
-        );
-        y += 40;
-        hairline(0, y - 1, COL);
-    }
-    // Right column: update check above project information.
-    let x = COL + 32;
-    let y = heading(h, x, top, COL, "更新检查", "");
-    let y = update_view(h, x, y + 10, COL) + 24;
-    let mut y = heading(h, x, y, COL, "项目信息", "");
-    for (title, url) in [
+    badge(h, left + name_width + 10, 75, version, Badge::Neutral);
+    label(
+        h,
+        0,
+        (0, 108, CW, 22),
+        "天津科技大学校园网自动认证与跨平台 WiFi 守护工具",
+        centered(Font::Normal, Ink::Secondary),
+    );
+    label(
+        h,
+        0,
+        (0, 132, CW, 22),
+        "Windows 原生客户端 · Win32 · 本地守护架构",
+        centered(Font::Small, Ink::Secondary),
+    );
+
+    const INSET: i32 = 16;
+    const INNER: i32 = CW - 2 * INSET;
+    let group = surface(0, 170, CW, 0, Surface::Field);
+    let mut y = update_view(h, INSET, 170, INNER);
+    for (title, detail, action, url) in [
         (
-            "GitHub 仓库",
+            "开源仓库",
+            "GitHub · TUST-CampusNetwork-Login",
+            "访问仓库",
             "https://github.com/Twiink/TUST-CampusNetwork-Login",
         ),
         (
             "问题反馈",
+            "提交问题报告或功能建议",
+            "前往反馈",
             "https://github.com/Twiink/TUST-CampusNetwork-Login/issues",
         ),
     ] {
+        hairline(INSET, y, INNER);
         label(
             h,
             0,
-            (x, y + 10, 96, 22),
+            (INSET, y + 8, INNER - 128, 22),
             title,
-            single(Font::Strong, Ink::GoldText),
+            single(Font::Strong, Ink::Text),
         );
-        // Without Win32_UI_Shell there is no ShellExecuteW; the address stays selectable.
-        let c = Control {
-            look: look(Font::Small, Ink::Secondary),
-            ..at(Kind::ReadOnly, 0, (x + 100, y + 12, COL - 100, 20))
-        };
-        make(h, w!("EDIT"), url, c, ES_AUTOHSCROLL as u32);
-        y += 42;
-        hairline(x, y - 1, COL);
+        label(
+            h,
+            0,
+            (INSET, y + 29, INNER - 128, 20),
+            detail,
+            single(Font::Small, Ink::Secondary),
+        );
+        click(
+            h,
+            (CW - INSET - 106, y + 11, 106, 34),
+            action,
+            Btn::Normal,
+            move |h| {
+                let url = wide(url);
+                let result = windows::Win32::UI::Shell::ShellExecuteW(
+                    Some(h),
+                    w!("open"),
+                    PCWSTR(url.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                );
+                if result.0 as isize <= 32 {
+                    feedback(h, "无法打开链接");
+                }
+            },
+        );
+        y += 56;
     }
-    let quit = width_of("退出 NetMate", Font::Medium) + 30;
+    set_bottom(group, y + 4);
+    y += 20;
+    const CELL: i32 = (CW - 12) / 2;
+    let capabilities = [
+        ("三阶段自动重连", "断线按优先级重连，失败后进入冷却期"),
+        ("校园网无感认证", "识别门户网络并按账号顺序自动登录"),
+        ("心跳检测与守护", "定时检查网络连通性，掉线后恢复连接"),
+        ("实时指标与日志", "查看信号、速率与最近 7 天的运行记录"),
+    ];
+    for (i, (title, detail)) in capabilities.into_iter().enumerate() {
+        let x = (i % 2) as i32 * (CELL + 12);
+        let top = y + (i / 2) as i32 * 74;
+        surface(x, top, CELL, 64, Surface::Field);
+        label(
+            h,
+            0,
+            (x + 14, top + 9, CELL - 28, 22),
+            title,
+            single(Font::Strong, Ink::Text),
+        );
+        label(
+            h,
+            0,
+            (x + 14, top + 34, CELL - 28, 20),
+            detail,
+            single(Font::Small, Ink::Secondary),
+        );
+    }
+    y += 154;
+    hairline(0, y, CW);
     label(
         h,
         0,
-        (x, y + 15, COL - quit - 12, 20),
-        "© 2026 NetMate. All rights reserved.",
+        (0, y + 15, CW - 144, 20),
+        "© 2026 NetMate",
         single(Font::Small, Ink::Secondary),
     );
     click(
         h,
-        (x + COL - quit, y + 8, quit, 34),
+        (CW - 132, y + 8, 132, 34),
         "退出 NetMate",
         Btn::Danger,
-        |_h| {
-            // 只发送退出命令，等待后台回推 phase="exiting" 再销毁窗口，
-            // 避免窗口先退出导致异步 IPC 线程未发出 Quit 就被强杀。
+        |_| {
             send(Command::Quit);
         },
     );
-    hairline(x, y + 50, COL);
 }
 /// The update status label; a progress reply only rewrites its text.
 pub(super) const UPDATE_TEXT: u16 = 960;
@@ -152,26 +191,36 @@ pub(super) fn update_message(update: &Value) -> (String, Vec<(&'static str, Comm
     ));
     (message, actions)
 }
-/// The update block: status text above the actions the agent's update state allows.
-/// Returns the bottom edge.
-pub(super) unsafe fn update_view(h: HWND, x: i32, y: i32, width: i32) -> i32 {
+/// Status and the available actions share the first row of the About card.
+unsafe fn update_view(h: HWND, x: i32, y: i32, width: i32) -> i32 {
     let update = ui().update.clone();
     let (message, actions) = update_message(&update);
-    let height = measure(&message, Font::Small, width);
-    let top = label(
+    let size = |title| width_of(title, Font::Medium) + 28;
+    let actions_width: i32 = actions.iter().map(|(title, _, _)| size(title) + 8).sum();
+    let status_width = width - actions_width - 12;
+    label(
+        h,
+        0,
+        (x, y + 9, status_width, 22),
+        "软件更新",
+        single(Font::Strong, Ink::Text),
+    );
+    let height = measure(&message, Font::Small, status_width).max(21);
+    label(
         h,
         UPDATE_TEXT,
-        (x, y, width, height),
+        (x, y + 30, status_width, height),
         &message,
         look(Font::Small, Ink::Secondary),
-    ) + 10;
-    let mut left = x;
+    );
+    let row_height = (height + 40).max(56);
+    let mut left = x + width - actions_width + 8;
     for (title, command, disabled) in actions {
-        let w = width_of(title, Font::Medium) + 30;
+        let w = size(title);
         let checking = matches!(command, Command::UpdateCheck);
         button(
             h,
-            (left, top, w, 34),
+            (left, y + (row_height - 34) / 2, w, 34),
             title,
             if matches!(command, Command::UpdateDownload | Command::UpdateInstall) {
                 Btn::Primary
@@ -188,5 +237,5 @@ pub(super) unsafe fn update_view(h: HWND, x: i32, y: i32, width: i32) -> i32 {
         );
         left += w + 8;
     }
-    top + 34
+    y + row_height
 }

@@ -187,7 +187,7 @@ pub(super) fn mutate(edit: impl Fn(&mut Value) + Send + 'static) {
 pub(super) fn flush() {
     let config = {
         let mut s = ui();
-        if s.edits.is_empty() {
+        if s.saving || s.edits.is_empty() {
             return;
         }
         let edits: Vec<Edit> = std::mem::take(&mut s.edits);
@@ -261,10 +261,15 @@ pub(super) fn place(c: &Control, root: RECT, dpi: u32, scroll: i32) -> (i32, i32
         } else {
             0
         };
+        let gutter = if matches!(c.kind, Kind::List | Kind::ReadOnly) {
+            unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) }
+        } else {
+            0
+        };
         (
             scale(LEFT + (c.x as f64 * k) as i32, dpi),
             scale(TOP + c.y - scroll, dpi),
-            scale((c.width as f64 * k) as i32, dpi),
+            scale((c.width as f64 * k) as i32, dpi) + gutter,
             scale(c.height + list, dpi),
         )
     }
@@ -485,25 +490,6 @@ pub(super) unsafe fn field(
     }
     e
 }
-/// A captioned field (`.form-group`: 12.5px secondary label over the input); returns the bottom
-/// edge.
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn form(
-    h: HWND,
-    id: u16,
-    x: i32,
-    y: i32,
-    width: i32,
-    title: &str,
-    value: &str,
-    cue: &str,
-    key: Option<&str>,
-    style: u32,
-) -> i32 {
-    let y = para(h, x, y, width, title, look(Font::Small, Ink::Secondary)) + 6;
-    field(h, id, (x, y, width, 36), value, cue, key, style);
-    y + 36 + 12
-}
 pub(super) unsafe fn check(h: HWND, id: u16, x: i32, y: i32, title: &str, value: bool) -> i32 {
     let width = width_of(title, Font::Normal) + 30;
     let c = at(Kind::Check, id, (x, y, width, 28));
@@ -589,52 +575,6 @@ pub(super) unsafe fn select(_h: HWND, group: &[u16], chosen: u16) {
     for handle in handles {
         let _ = InvalidateRect(Some(HWND(handle as *mut _)), None, false);
     }
-}
-/// A choice group; `f` receives the chosen index. Returns the bottom edge.
-#[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn choices(
-    h: HWND,
-    x: i32,
-    y: i32,
-    width: i32,
-    columns: usize,
-    height: i32,
-    titles: &[String],
-    selected: usize,
-    f: impl Fn(HWND, usize) + Send + Sync + 'static,
-) -> i32 {
-    let first = reserve(titles.len() as u16);
-    let group: Vec<u16> = (0..titles.len() as u16).map(|i| first + i).collect();
-    let f = Arc::new(f);
-    let gap = 10;
-    let cell = (width - gap * (columns as i32 - 1)) / columns as i32;
-    for (i, title) in titles.iter().enumerate() {
-        let id = first + i as u16;
-        let group = group.clone();
-        let f = f.clone();
-        register(
-            id,
-            act(move |h| {
-                select(h, &group, id);
-                f(h, i);
-            }),
-        );
-        let c = Control {
-            btn: Btn::Choice(i == selected),
-            ..at(
-                Kind::Button,
-                id,
-                (
-                    x + (i % columns) as i32 * (cell + gap),
-                    y + (i / columns) as i32 * (height + gap),
-                    cell,
-                    height,
-                ),
-            )
-        };
-        make(h, w!("BUTTON"), title, c, 0);
-    }
-    y + titles.len().div_ceil(columns) as i32 * (height + gap) - gap
 }
 /// An owner-drawn dropdown (`.dd`): `name` labels it for UI Automation through the caption
 /// static created just before it (a drop-down list ignores its window text); `f` gets the chosen
@@ -846,17 +786,6 @@ pub(super) unsafe fn heading(h: HWND, x: i32, y: i32, width: i32, title: &str, n
 /// A 1px hairline under a row ending at `y`.
 pub(super) fn hairline(x: i32, y: i32, width: i32) {
     surface(x, y, width, 1, Surface::Rule);
-}
-/// `.form-heading`: a 12.5px semibold secondary caption 16px below the rows above it.
-pub(super) unsafe fn form_heading(h: HWND, x: i32, y: i32, width: i32, title: &str) -> i32 {
-    label(
-        h,
-        0,
-        (x, y + 16, width, 20),
-        title,
-        single(Font::Strong, Ink::Secondary),
-    );
-    y + 16 + 20 + 8
 }
 /// An undrawn label at `pos`; UI Automation names the next control after it.
 pub(super) unsafe fn anchor_at(h: HWND, pos: Pos, name: &str) {

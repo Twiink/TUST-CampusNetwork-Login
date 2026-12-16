@@ -320,6 +320,10 @@ internal class NetMateIcon(private val kind: String, private val color: Int, pri
         when(kind) {
             "运行状态", "wifi" -> canvas.drawCircle(12f, 20f, 1f, paint)
             "search" -> canvas.drawCircle(11f, 11f, 7f, paint)
+            "关于" -> {
+                canvas.drawCircle(12f, 12f, 9f, paint)
+                canvas.drawPoint(12f, 8f, paint)
+            }
         }
         canvas.drawPath(outline ?: path().also { outline = it }, paint); canvas.restoreToCount(save)
     }
@@ -336,6 +340,7 @@ internal class NetMateIcon(private val kind: String, private val color: Int, pri
             }
             "refresh" -> { p.arc(12f, 12f, 9f, 0f, 315f); p.lineTo(21f, 8f); p.moveTo(21f, 3f); p.lineTo(21f, 8f); p.lineTo(16f, 8f) }
             "search" -> { p.moveTo(20f, 20f); p.lineTo(16.5f, 16.5f) }
+            "关于" -> { p.moveTo(12f, 11f); p.lineTo(12f, 16f) }
             "check" -> { p.moveTo(20f, 6f); p.lineTo(9f, 17f); p.lineTo(4f, 12f) }
             "chevron" -> { p.moveTo(6f, 9f); p.lineTo(12f, 15f); p.lineTo(18f, 9f) }
             else -> {

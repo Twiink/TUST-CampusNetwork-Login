@@ -3,6 +3,11 @@
 
 use super::*;
 
+const INSET: i32 = 12;
+const INNER: i32 = CW - 2 * INSET;
+const PREVIOUS: u16 = 93;
+const NEXT: u16 = 94;
+
 pub(super) fn reload_logs() {
     let q = {
         let mut s = ui();
@@ -12,7 +17,7 @@ pub(super) fn reload_logs() {
     };
     send(Command::Logs(q));
 }
-/// "搜索 / 刷新": reads the toolbar fields into the query and reloads the first page.
+/// Apply the toolbar fields and return to the first page.
 pub(super) unsafe fn apply_log_filter(h: HWND) {
     let hours = text(h, 122);
     let hours = if hours.trim().is_empty() {
@@ -24,10 +29,12 @@ pub(super) unsafe fn apply_log_filter(h: HWND) {
         feedback(h, "请输入 0–168 小时");
         return;
     };
+    let keyword = text(h, 120);
+    let source = text(h, 121).trim().to_string();
     {
         let mut s = ui();
-        s.query.keyword = text(h, 120);
-        s.query.source = text(h, 121).trim().to_string();
+        s.query.keyword = keyword;
+        s.query.source = source;
         s.query.start_time = (hours > 0).then(|| now_ms().saturating_sub(hours * 3_600_000));
     }
     reload_logs();
@@ -38,29 +45,52 @@ pub(super) unsafe fn logs_page(h: HWND) {
         let s = ui();
         (s.query.clone(), s.rows.len(), s.dark)
     };
-    let top = para(
+    let (dpi, k) = {
+        let s = ui();
+        (s.dpi, s.layout_scale)
+    };
+    label(
         h,
         0,
+        (0, 8, 140, 30),
+        "运行日志",
+        single(Font::Title, Ink::Text),
+    );
+    label(
+        h,
         0,
-        CW,
-        "连接、认证与恢复记录，保留最近 7 天",
+        (144, 11, CW - 206, 26),
+        "保留最近 7 天，点击记录查看详情",
         single(Font::Small, Ink::Secondary),
-    ) + 16;
-    let mut y = top;
+    );
+    click(
+        h,
+        (CW - 44, 3, 44, 36),
+        "搜索 / 刷新",
+        Btn::Refresh,
+        |h| apply_log_filter(h),
+    );
+
+    let panel = surface(0, 52, CW, 0, Surface::Field);
+    let mut y = 64;
     let hours = query
         .start_time
         .map(|start| {
             (now_ms().saturating_sub(start) / 3_600_000)
-                .max(1)
+                .clamp(1, 168)
                 .to_string()
         })
-        .unwrap_or_else(|| "0".into());
-    // One row of 36-high controls without captions, as in linux.rs; each field keeps its
-    // accessible name from an undrawn label just before it, plus a tooltip.
+        .unwrap_or_default();
     let toolbar = [
-        (120, 0, 352, "搜索全部保留历史", "搜索消息或详情"),
-        (121, 364, 150, "来源", "全部来源"),
-        (122, 526, 96, "最近小时", "0"),
+        (
+            120,
+            INSET,
+            INNER - 330,
+            "搜索全部保留历史",
+            "搜索消息或详情",
+        ),
+        (121, CW - 330, 128, "来源", "全部来源"),
+        (122, CW - 190, 92, "最近小时", "最近小时"),
     ];
     let mut tips = vec![];
     for (id, x, width, name, cue) in toolbar {
@@ -82,19 +112,15 @@ pub(super) unsafe fn logs_page(h: HWND) {
         tips.push((
             edit,
             if id == 122 {
-                "最近小时（0=全部）"
+                "最近小时（留空或 0 表示全部）"
             } else {
                 name
             },
         ));
     }
-    click(
-        h,
-        (634, y, CW - 634, 36),
-        "搜索 / 刷新",
-        Btn::Normal,
-        |h| apply_log_filter(h),
-    );
+    click(h, (CW - 86, y, 74, 36), "筛选", Btn::Normal, |h| {
+        apply_log_filter(h)
+    });
     y += 36 + 12;
     let levels = ["", "info", "success", "warn", "error", "debug"];
     let first = reserve(levels.len() as u16);
@@ -114,8 +140,8 @@ pub(super) unsafe fn logs_page(h: HWND) {
         .iter()
         .map(|title| width_of(title, Font::Small) + 22)
         .collect();
-    surface(0, y, widths.iter().sum::<i32>() + 6, 34, Surface::Field);
-    let mut x = 3;
+    surface(INSET, y, widths.iter().sum::<i32>() + 6, 34, Surface::Field);
+    let mut x = INSET + 3;
     for (i, value) in levels.into_iter().enumerate() {
         let id = first + i as u16;
         let title = titles[i];
@@ -142,7 +168,7 @@ pub(super) unsafe fn logs_page(h: HWND) {
     label(
         h,
         91,
-        (x + 12, y + 7, CW - x - 12, 20),
+        (x + 12, y + 7, CW - INSET - x - 12, 20),
         "",
         Look {
             align: 2,
@@ -150,10 +176,10 @@ pub(super) unsafe fn logs_page(h: HWND) {
         },
     );
     y += 34 + 12;
-    surface(0, y, CW, 2, Surface::Ink);
-    let list_top = y + 2;
-    let list_height = 420;
-    let c = at(Kind::List, 100, (0, list_top, CW, list_height));
+    surface(INSET, y, INNER, 1, Surface::Ink);
+    let list_top = y + 1;
+    let list_height = (client(h).bottom * 96 / dpi as i32 - TOP - list_top - 104).max(128);
+    let c = at(Kind::List, 100, (INSET, list_top, INNER, list_height));
     let list = make(
         h,
         WC_LISTVIEWW,
@@ -171,15 +197,11 @@ pub(super) unsafe fn logs_page(h: HWND) {
             (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize,
         )),
     );
-    let (dpi, k) = {
-        let s = ui();
-        (s.dpi, s.layout_scale)
-    };
     for (index, (title, width)) in [
         ("时间", 176),
         ("级别", 64),
         ("来源", 120),
-        ("消息", CW - 176 - 64 - 120 - 24),
+        ("消息", INNER - 176 - 64 - 120),
     ]
     .into_iter()
     .enumerate()
@@ -203,33 +225,35 @@ pub(super) unsafe fn logs_page(h: HWND) {
     label(
         h,
         92,
-        (0, list_top + 150, CW, 60),
+        (INSET, list_top + (list_height - 54) / 2, INNER, 54),
         "正在读取日志…",
         centered(Font::Normal, Ink::Secondary),
     );
     y = list_top + list_height + 1;
-    surface(0, y, CW, 1, Surface::Rule);
+    surface(INSET, y, INNER, 1, Surface::Rule);
     y += 12;
     // Footer: paging on the left; scope and format dropdowns, export and clear on the right,
     // all 36 high on one line.
     let pager = width_of("上一页", Font::Medium) + 30;
-    click(h, (0, y, pager, 36), "上一页", Btn::Normal, |_| {
-        let q = {
-            let mut s = ui();
-            let Some(cursor) = s.cursors.pop() else {
-                return;
+    register(
+        PREVIOUS,
+        act(|h| {
+            let q = {
+                let mut s = ui();
+                let Some(cursor) = s.cursors.pop() else {
+                    return;
+                };
+                s.query.cursor = cursor;
+                s.query.clone()
             };
-            s.query.cursor = cursor;
-            s.query.clone()
-        };
-        send(Command::Logs(q));
-    });
-    click(
-        h,
-        (pager + 8, y, pager, 36),
-        "下一页",
-        Btn::Normal,
-        |_| {
+            if send(Command::Logs(q)) {
+                enable_log_paging(h, false, false);
+            }
+        }),
+    );
+    register(
+        NEXT,
+        act(|h| {
             let q = {
                 let mut s = ui();
                 let Some(next) = s.next.clone() else {
@@ -240,13 +264,22 @@ pub(super) unsafe fn logs_page(h: HWND) {
                 s.query.cursor = Some(next);
                 s.query.clone()
             };
-            send(Command::Logs(q));
-        },
+            if send(Command::Logs(q)) {
+                enable_log_paging(h, false, false);
+            }
+        }),
     );
+    for (id, x, title) in [
+        (PREVIOUS, INSET, "上一页"),
+        (NEXT, INSET + pager + 8, "下一页"),
+    ] {
+        let control = at(Kind::Button, id, (x, y, pager, 36));
+        make(h, w!("BUTTON"), title, control, 0);
+    }
     let export_width = width_of("导出日志", Font::Medium) + 30;
     let clear_width = width_of("清除日志", Font::Medium) + 30;
-    let menu = 150;
-    let x = CW - clear_width - 8 - export_width - 12 - menu - 10 - menu;
+    let menu = 132;
+    let x = CW - INSET - clear_width - 8 - export_width - 12 - menu - 10 - menu;
     let scope = ["全部保留日志".to_string(), "当前筛选结果".to_string()];
     let chosen = usize::from(draft("log.scope", "0") == "1");
     let first_menu = ui().next_id;
@@ -272,7 +305,12 @@ pub(super) unsafe fn logs_page(h: HWND) {
     }
     click(
         h,
-        (CW - clear_width - 8 - export_width, y, export_width, 36),
+        (
+            CW - INSET - clear_width - 8 - export_width,
+            y,
+            export_width,
+            36,
+        ),
         "导出日志",
         Btn::Normal,
         |_| {
@@ -296,7 +334,7 @@ pub(super) unsafe fn logs_page(h: HWND) {
     );
     click(
         h,
-        (CW - clear_width, y, clear_width, 36),
+        (CW - INSET - clear_width, y, clear_width, 36),
         "清除日志",
         Btn::Danger,
         |h| {
@@ -311,10 +349,20 @@ pub(super) unsafe fn logs_page(h: HWND) {
             }
         },
     );
+    set_bottom(panel, y + 48);
     tooltips(h, &tips);
     log_status(h, None);
     send(Command::Logs(query));
 }
+
+pub(super) unsafe fn enable_log_paging(h: HWND, previous: bool, next: bool) {
+    for (id, enabled) in [(PREVIOUS, previous), (NEXT, next)] {
+        if let Ok(button) = GetDlgItem(Some(h), id as i32) {
+            let _ = EnableWindow(button, enabled);
+        }
+    }
+}
+
 pub(super) unsafe fn color_list(list: HWND, dark: bool) {
     let p = Palette::new(dark);
     SendMessageW(
@@ -338,7 +386,7 @@ pub(super) unsafe fn color_list(list: HWND, dark: bool) {
 }
 /// Count line and empty state; `total` is known once a Logs reply arrived.
 pub(super) unsafe fn log_status(h: HWND, total: Option<u64>) {
-    let (loaded, filtered) = {
+    let (loaded, filtered, previous, next) = {
         let s = ui();
         let q = &s.query;
         (
@@ -347,8 +395,11 @@ pub(super) unsafe fn log_status(h: HWND, total: Option<u64>) {
                 || !q.source.is_empty()
                 || q.start_time.is_some()
                 || !(q.level.is_empty() || q.level == "all"),
+            !s.cursors.is_empty(),
+            s.next.is_some(),
         )
     };
+    enable_log_paging(h, previous, next);
     if let Some(total) = total {
         set_text(
             h,

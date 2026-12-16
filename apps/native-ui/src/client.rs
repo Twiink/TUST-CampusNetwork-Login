@@ -4,7 +4,7 @@
 //! 不会阻塞状态推送。若 socket/pipe 连接失败，客户端会启动同目录的
 //! `netmate-agent --background`，并短暂等待其开始监听。
 
-use netmate_ipc::{ipc, protocol::*};
+use netmate_ipc::{dto::Network, ipc, protocol::*};
 use serde_json::Value;
 use std::time::Duration;
 pub enum Event {
@@ -23,6 +23,32 @@ pub fn list<'a>(config: &'a mut Value, field: &str) -> &'a mut Vec<Value> {
         .as_array_mut()
         .expect("array was just ensured")
 }
+
+/// Group roaming access points by name and security, with the strongest first.
+pub fn group_scans(scan: &[Value]) -> Vec<Vec<Network>> {
+    let mut networks: Vec<Network> = scan
+        .iter()
+        .filter_map(|value| serde_json::from_value(value.clone()).ok())
+        .filter(|network: &Network| network.ssid.as_ref().is_some_and(|ssid| !ssid.is_empty()))
+        .collect();
+    networks.sort_by_key(|network| std::cmp::Reverse(network.rssi));
+
+    let mut groups: Vec<Vec<Network>> = Vec::new();
+    let mut indices = std::collections::HashMap::new();
+    for network in networks {
+        let key = (
+            network.ssid.clone(),
+            network.security.as_deref().map(netmate_ipc::security),
+        );
+        let index = *indices.entry(key).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[index].push(network);
+    }
+    groups
+}
+
 /// Bounds one request so a stalled agent call cannot hold a permit forever.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 async fn request(command: Command) -> anyhow::Result<Value> {
@@ -152,4 +178,27 @@ pub fn start() -> (
         });
     });
     (tx, output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scan_groups_keep_strongest_representative_and_other_addresses() {
+        let groups = group_scans(&[
+            json!({"ssid": "Campus", "security": "WPA2-PSK", "bssid": "00:00:00:00:00:01", "rssi": -74}),
+            json!({"ssid": "Campus", "security": "open", "rssi": -60}),
+            json!({"ssid": "Campus", "security": "wpa2", "bssid": "00:00:00:00:00:02", "rssi": -42}),
+            json!({"ssid": "Guest", "security": "open"}),
+            json!({"ssid": "", "rssi": -20}),
+        ]);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].len(), 2);
+        assert_eq!(groups[0][0].bssid.as_deref(), Some("00:00:00:00:00:02"));
+        assert_eq!(groups[0][1].bssid.as_deref(), Some("00:00:00:00:00:01"));
+        assert_eq!(groups[1][0].security.as_deref(), Some("open"));
+        assert_eq!(groups[2][0].ssid.as_deref(), Some("Guest"));
+    }
 }

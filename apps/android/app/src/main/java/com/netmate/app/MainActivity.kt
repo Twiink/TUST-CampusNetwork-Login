@@ -1,31 +1,19 @@
 package com.netmate.app
-import android.Manifest
 import android.app.*
 import android.os.*
 import android.content.*
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
 import android.view.*
-import android.view.inputmethod.EditorInfo
 import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.text.InputType
 import android.widget.*
-import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import androidx.core.content.FileProvider
 import androidx.core.widget.doAfterTextChanged
-import com.netmate.app.auth.AutoAuthWifiRule
-import com.netmate.app.auth.WifiFacts
-import com.netmate.app.auth.WifiSecurity
 import com.netmate.app.ipc.*
 import com.netmate.app.service.BackgroundService
 import org.json.*
-import java.io.File
-import java.util.UUID
 
 /**
  * 平台原生界面，只负责展示和编辑草稿。
@@ -39,7 +27,6 @@ import java.util.UUID
  * 设置页的修改先写入 [config] 草稿，600 ms 防抖后调用 `save_config`。
  */
 internal enum class Tone { Primary, Danger, Pill, Muted, Tinted, Delete, Plain, Link, Outline, OutlineDanger }
-internal class WifiForm(val card:View,val ssid:EditText,val security:EditText,val bssid:EditText)
 
 class MainActivity : Activity() {
     internal var darkMode=true
@@ -71,7 +58,6 @@ class MainActivity : Activity() {
     internal lateinit var dockLed: View
     internal var dockSignature = ""
     internal var dockTone = "idle"
-    internal var activeDialog: Dialog? = null
     internal val dialogs=mutableSetOf<Dialog>()
     internal fun track(dialog:Dialog){dialogs.add(dialog);dialog.setOnDismissListener{dialogs.remove(dialog)}}
     internal var page="运行状态"
@@ -94,10 +80,11 @@ class MainActivity : Activity() {
     internal val pending=mutableListOf<(JSONObject)->Unit>()
     internal val debounces=mutableMapOf<String,Runnable>()
     internal var nearbyCard:LinearLayout?=null
+    internal var wifiQuickAdd:LinearLayout?=null
+    internal var scanButton:Button?=null
     internal var nearby:List<JSONObject>?=null
     internal var scanning=false
     internal var scanError=""
-    internal var wifiForm:WifiForm?=null
     internal var updateCard:LinearLayout?=null
     internal var updateState=JSONObject()
     internal var updateMessage=""
@@ -106,8 +93,8 @@ class MainActivity : Activity() {
     // Logs
     internal var emptyLogs:TextView?=null
     internal var logStatus:TextView?=null
-    internal var logChips:LinearLayout?=null
-    internal var exportPanel:LinearLayout?=null
+    internal var previousLogs:Button?=null
+    internal var nextLogs:Button?=null
     internal var exportFiltered=false
     internal var exportJson=false
     internal var logAdapter:LogAdapter?=null
@@ -131,7 +118,7 @@ class MainActivity : Activity() {
     internal val refreshLogs=Runnable{if(visible && page=="日志" && cursor==null)loadLogs()}
     internal val tick=object:Runnable{override fun run(){val label=countdown ?: return;val left=countdownAt-System.currentTimeMillis();label.text="剩余 ${maxOf(0L,(left+999)/1000)} 秒后重试";if(left>0)handler.postDelayed(this,1000)}}
     internal val pollUpdate=object:Runnable{override fun run(){
-        if(!visible||page!="设置")return
+        if(!visible||page!="关于")return
         call("update_state",silent=true){updateState=it as JSONObject;renderUpdate();if(updateState.str("state")=="downloading"){handler.removeCallbacks(this);handler.postDelayed(this,1000)}}
     }}
     /** 配置请求迟迟不回来时，不能让前台服务一直不启动。 */
@@ -184,7 +171,7 @@ class MainActivity : Activity() {
         val nav=findViewById<LinearLayout>(R.id.navigation)
         if(navigationPage==page&&nav.childCount>0)return
         navigationPage=page;nav.removeAllViews();nav.setTag(R.id.painter,null);nav.themed{background=appearance.tabBar()}
-        for((key,title)in listOf("运行状态" to "运行状态","设置" to "配置设置","日志" to "运行日志")){
+        for((key,title)in listOf("运行状态" to "运行状态","设置" to "配置设置","日志" to "运行日志","关于" to "关于")){
             val active=page==key
             nav.addView(Button(this).apply{
                 text=title;textSize=11.5f;isAllCaps=false;stateListAnimator=null;minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=dp(52);gravity=Gravity.CENTER
@@ -282,7 +269,7 @@ class MainActivity : Activity() {
     override fun onStop(){
         // The toggle only animates during a switch; a switch still running ends at its final frame.
         findViewById<DayNightToggle>(R.id.appearance_toggle).stop()
-        dialogs.toList().forEach{it.dismiss()};dialogs.clear();activeDialog?.dismiss();activeDialog=null
+        dialogs.toList().forEach{it.dismiss()};dialogs.clear()
         // Debounced number edits and edits queued behind a running save are sent before the
         // connection goes away; the service applies them even though no reply is shown.
         debounces.values.toList().forEach{handler.removeCallbacks(it);it.run()};debounces.clear()
@@ -363,7 +350,6 @@ class MainActivity : Activity() {
     internal fun header(box:LinearLayout)=box.getChildAt(0) as LinearLayout
     /** Section body copy (.sec-note): secondary text over a hairline. */
     internal fun LinearLayout.sectionNote(value:String)=secondary(value,12.5f).apply{setPadding(0,dp(10),0,dp(10));themed{background=appearance.bottomLine()}}
-    internal fun LinearLayout.subHeader(value:String)=text(value,13f,600).apply{letterSpacing=.06f;layoutParams=margins(top=16,bottom=10)}
     internal class Look(val radius:Float,val fill:Int,val stroke:Int?,val color:Int)
     /** button variants: 34dp, radius 8, field fill with a line border; primary is ink (night: gold), danger has bad text. */
     internal fun look(tone:Tone)=when(tone){
@@ -453,8 +439,10 @@ class MainActivity : Activity() {
         override fun onWindowFocusChanged(hasWindowFocus:Boolean){super.onWindowFocusChanged(hasWindowFocus);if(hasWindowFocus&&expanded){expanded=false;paintFace()}}
     }
     internal fun clearPage(){
-        homeBody=null;homeSignature="";liveMetrics=emptyList();countdown=null;scroller=null;nearbyCard=null;wifiForm=null;updateCard=null
-        emptyLogs=null;logStatus=null;logChips=null;exportPanel=null;handler.removeCallbacks(tick);handler.removeCallbacks(pollUpdate)
+        homeBody=null;homeSignature="";liveMetrics=emptyList();countdown=null;scroller=null
+        nearbyCard=null;wifiQuickAdd=null;scanButton=null;updateCard=null
+        emptyLogs=null;logStatus=null;previousLogs=null;nextLogs=null
+        handler.removeCallbacks(tick);handler.removeCallbacks(pollUpdate)
     }
     internal fun column(scroll:Boolean=true):LinearLayout{
         content.removeAllViews();clearPage()
@@ -467,10 +455,10 @@ class MainActivity : Activity() {
     /** 根据当前页面重建内容区；结构变化时保留滚动位置。 */
     internal fun render(){
         if(!visible)return
-        if(page !in listOf("运行状态","设置","日志"))page="设置"
+        if(page !in listOf("运行状态","设置","日志","关于"))page="设置"
         navigation();updateDock()
-        findViewById<TextView>(R.id.page_title).text=when(page){"日志"->"运行日志";"设置"->"配置设置";else->"网络状态"}
-        when(page){"运行状态"->home();"日志"->logs();else->settings()}
+        findViewById<TextView>(R.id.page_title).text=when(page){"日志"->"运行日志";"设置"->"配置设置";"关于"->"关于 NetMate";else->"网络状态"}
+        when(page){"运行状态"->home();"日志"->logs();"关于"->about();else->settings()}
     }
     /** Rebuilds the current page without losing the scroll position. */
     internal fun rerender(){restoreScroll=scroller?.scrollY ?: 0;render();val target=restoreScroll;scroller?.post{scroller?.scrollTo(0,target)}}
@@ -479,7 +467,7 @@ class MainActivity : Activity() {
         val picker=Dropdown(ispLabels,"运营商").apply{setSelection(ispValues.indexOf(selected).coerceAtLeast(0))}
         addView(picker,LinearLayout.LayoutParams(-1,dp(40)).apply{bottomMargin=dp(16)});return picker
     }
-    /** AccountsCard.tsx: account rows with a mini card face (gold chip on the account in use), 使用 / 编辑 / 删除, then the add form. */
+    /** Log toolbar buttons use a compact outline style. */
     internal fun LinearLayout.logButton(label:String,active:()->Boolean={false},params:LinearLayout.LayoutParams=LinearLayout.LayoutParams(-2,dp(34)).apply{marginEnd=dp(6)},action:()->Unit):Button{
         val view=Button(this@MainActivity).apply{
             text=label;isAllCaps=false;stateListAnimator=null;minWidth=0;minimumWidth=0;minHeight=0;minimumHeight=dp(34);textSize=13f;setPadding(dp(12),0,dp(12),0);contentDescription=label;gravity=Gravity.CENTER
@@ -515,7 +503,15 @@ class MainActivity : Activity() {
         }
         private fun showDetails(entry:JSONObject){
             val details=entry.toString(2)
-            AlertDialog.Builder(this@MainActivity).setTitle("日志详情").setMessage(details).setPositiveButton("复制"){_,_->
+            val body = dialogBox().apply {
+                setPadding(dp(24), dp(8), dp(24), dp(8))
+                text(details, 13f).setTextIsSelectable(true)
+            }
+            val scroll = ScrollView(this@MainActivity).apply {
+                isVerticalScrollBarEnabled = false
+                addView(body)
+            }
+            AlertDialog.Builder(this@MainActivity).setTitle("日志详情").setView(scroll).setPositiveButton("复制"){_,_->
                 getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("NetMate 日志",details));feedback.text="已复制"
             }.setNegativeButton("关闭",null).show().also(::track)
         }

@@ -1,143 +1,159 @@
 #![allow(unsafe_op_in_unsafe_fn)]
-//! Windows 设置页：常规参数、附近扫描、账号管理、WiFi 规则管理与编辑页。
+//! Windows 设置页与原生编辑表单。
 
 use super::*;
+use settings_dialog::Section::{Accounts, Advanced, Always};
 
-/// `.empty-box`: a dashed outline 12px below the heading with a centered message.
-pub(super) unsafe fn empty_box(h: HWND, x: i32, y: i32, width: i32, message: &str) -> i32 {
-    let boxed = surface(x, y + 12, width, 0, Surface::Dashed);
-    let bottom = para(
+const PORTAL_URL: &str = "http://10.10.102.50:801";
+const PROVIDERS: [&str; 4] = ["campus", "cmcc", "cucc", "ctcc"];
+const INSET: i32 = 16;
+const RIGHT: i32 = CW - INSET;
+const INNER: i32 = RIGHT - INSET;
+const CELL: i32 = (INNER - 24) / 2;
+
+unsafe fn card_title(h: HWND, top: i32, title: &str) -> i32 {
+    label(
         h,
-        x + 24,
-        y + 12 + 24,
-        width - 48,
-        message,
-        centered(Font::Normal, Ink::Secondary),
+        0,
+        (INSET, top + 10, INNER, 30),
+        title,
+        single(Font::Strong, Ink::Text),
     );
-    set_bottom(boxed, bottom + 24);
-    bottom + 24
+    top + 48
 }
-/// 设置页：基于草稿的账号/WiFi 编辑、扫描结果和行为开关。
+
 pub(super) unsafe fn settings_page(h: HWND) {
-    let config = ui().config.clone();
-    anchor(h, 0, "账号配置");
+    let (config, current) = {
+        let s = ui();
+        (s.config.clone(), network(&s.state))
+    };
     if config.is_null() {
-        para(h, 0, 8, CW, "加载中...", look(Font::Normal, Ink::Text));
+        para(h, 0, 8, CW, "加载中…", look(Font::Normal, Ink::Text));
         return;
     }
-    let settings = config["settings"].clone();
-    let y = pause_banner(h, 8, &config);
-    let y = accounts(h, y, &config) + 28;
-    let y = wifis(h, y, &config) + 28;
-    // Two columns as in linux.rs: 通用设置 | 附近 WiFi over 通知设置.
-    let mut top = heading(h, 0, y, COL, "通用设置", "");
-    for (key, title, desc) in [
-        ("autoLaunch", "开机自动启动", ""),
-        (
-            "enableHeartbeat",
-            "启用心跳检测",
-            "按间隔检测网络；关闭后仅在 WiFi 变化时检测，另有 30 秒兜底检查",
-        ),
-        (
-            "autoReconnect",
-            "断线自动重连",
-            "认证失效时自动登录；WiFi 断开时按优先级重连已开启自动连接的 WiFi",
-        ),
+    let settings = &config["settings"];
+    let mut y = pause_banner(h, 8, &config);
+    y = setup_guide(h, y, &config, &current);
+    y = accounts(h, y, &config) + 14;
+    y = wifis(h, y, &config, current) + 14;
+
+    let general = surface(0, y, CW, 0, Surface::Field);
+    y = card_title(h, y, "通用设置");
+    let switches = [
+        ("autoLaunch", "开机自动启动", "登录系统时自动启动 NetMate"),
+        ("enableHeartbeat", "启用心跳检测", "按间隔探测网络连通性"),
+        ("autoReconnect", "断线自动重连", "认证失效时自动重登"),
         (
             "startupAutoConnect",
             "启动时自动连接",
-            "启动时若未连接 WiFi，按优先级连接已配置的 WiFi",
+            "未连接 WiFi 时按优先级连接",
         ),
         (
             "keepCurrentConnection",
             "保持当前连接",
-            "启动时已连接其他 WiFi 则不切换；关闭后切换到附近最高优先级的已配置 WiFi",
+            "启动时保留已连接的其他 WiFi",
         ),
         ("autoUpdate", "自动检查更新", "启动后自动检查新版本"),
-    ] {
-        top = toggle_row(
-            h,
-            0,
-            top,
-            COL,
-            title,
-            desc,
-            settings[key] == true,
-            move |_, v| mutate(move |c| c["settings"][key] = json!(v)),
-        );
+    ];
+    for pair in switches.chunks(2) {
+        let row = y;
+        for (col, &(key, title, detail)) in pair.iter().enumerate() {
+            y = y.max(toggle_row(
+                h,
+                INSET + col as i32 * (CELL + 24),
+                row,
+                CELL,
+                title,
+                detail,
+                settings[key] == true,
+                move |_, value| mutate(move |c| c["settings"][key] = json!(value)),
+            ));
+        }
     }
-    for (id, key, min, max) in NUMBERS {
+    set_bottom(general, y + 12);
+
+    let timing = surface(0, y + 26, CW, 0, Surface::Field);
+    y = card_title(h, y + 26, "检测与重连参数");
+    let mut index = 0;
+    for ((id, key, min, max), (title, detail, unit)) in NUMBERS.into_iter().zip([
+        ("心跳检测间隔", "5–300 秒", "秒"),
+        ("连续失败阈值", "达到阈值后重新认证", "次"),
+        ("单网络尝试次数", "单个 WiFi 最多尝试 1–10 次", "次"),
+        ("重连冷却时长", "0 分钟表示不冷却", "分钟"),
+    ]) {
         if key.starts_with("heartbeat") && settings["enableHeartbeat"] != true {
             continue;
         }
-        let title = match key {
-            "heartbeatIntervalSeconds" => "心跳检测间隔 (秒)",
-            "heartbeatFailureThreshold" => {
-                "连续失败阈值 (次，已在线后连续检测失败达到该次数才重新认证)"
-            }
-            "wifiReconnectRetries" => "每个 WiFi 最多尝试次数（含首次）",
-            _ => "冷却期时长 (分钟，全部 WiFi 失败后暂停重连；0 为不冷却)",
-        };
-        // `.set` with the name on the left and a short number field on the right.
-        let value = settings[key].as_u64().unwrap_or(min).clamp(min, max);
-        let name_bottom = para(
+        let x = INSET + (index % 2) * (CELL + 24);
+        let row = y + (index / 2) * 62;
+        label(
             h,
             0,
-            top + 10,
-            COL - 112,
+            (x, row + 10, CELL - 124, 22),
             title,
-            look(Font::Medium, Ink::Text),
+            single(Font::Medium, Ink::Text),
         );
-        let row = (name_bottom + 10).max(top + 56);
+        label(
+            h,
+            0,
+            (x, row + 34, CELL - 124, 18),
+            detail,
+            single(Font::Small, Ink::Secondary),
+        );
+        let value = settings[key].as_u64().unwrap_or(min).clamp(min, max);
+        anchor_at(h, (x + CELL - 108, row + 10, 72, 2), title);
         field(
             h,
             id,
-            (COL - 96, (top + row - 36) / 2, 96, 36),
-            &value.to_string(),
+            (x + CELL - 108, row + 13, 72, 36),
+            &draft(key, &value.to_string()),
             &format!("{min}–{max}"),
-            None,
-            ES_NUMBER as u32,
+            Some(key),
+            (ES_NUMBER | ES_CENTER) as u32,
         );
-        hairline(0, row - 1, COL);
-        top = row;
+        label(
+            h,
+            0,
+            (x + CELL - 30, row + 21, 30, 22),
+            unit,
+            single(Font::Small, Ink::Secondary),
+        );
+        hairline(x, row + 61, CELL);
+        index += 1;
     }
-    let x = COL + 32;
-    let right = nearby(h, x, y, COL, &config) + 24;
-    let mut top = heading(h, x, right, COL, "通知设置", "");
-    for (key, title) in [
+    y += (index / 2) * 62 + 12;
+    set_bottom(timing, y);
+
+    let notices = surface(0, y + 14, CW, 0, Surface::Field);
+    y = card_title(h, y + 14, "通知设置");
+    let options = [
         ("wifiDisconnected", "WiFi 断开"),
         ("reconnectSuccess", "自动重连成功"),
         ("reconnectFailed", "自动重连全部失败"),
         ("authRecovered", "认证恢复成功"),
-    ] {
-        top = toggle_row(
-            h,
-            x,
-            top,
-            COL,
-            title,
-            "",
-            settings["notificationSettings"][key] != false,
-            move |_, v| mutate(move |c| c["settings"]["notificationSettings"][key] = json!(v)),
-        );
+    ];
+    for pair in options.chunks(2) {
+        let row = y;
+        for (col, &(key, title)) in pair.iter().enumerate() {
+            y = y.max(toggle_row(
+                h,
+                INSET + col as i32 * (CELL + 24),
+                row,
+                CELL,
+                title,
+                "",
+                settings["notificationSettings"][key] != false,
+                move |_, value| {
+                    mutate(move |c| c["settings"]["notificationSettings"][key] = json!(value))
+                },
+            ));
+        }
     }
+    set_bottom(notices, y + 12);
 }
-/// Reads the number settings after typing pauses and saves the ones that changed.
-pub(super) unsafe fn save_numbers(h: HWND) {
-    let config = ui().config.clone();
-    let mut changes = vec![];
-    for (id, key, min, max) in NUMBERS {
-        if GetDlgItem(Some(h), id as i32).is_err() {
-            continue;
-        }
-        let Ok(value) = text(h, id).parse::<u64>() else {
-            continue;
-        };
-        let value = value.clamp(min, max);
-        if config["settings"][key].as_u64() != Some(value) {
-            changes.push((key, value));
-        }
-    }
+
+pub(super) fn save_numbers() {
+    let changes = std::mem::take(&mut ui().number_edits);
     if !changes.is_empty() {
         mutate(move |c| {
             for (key, value) in &changes {
@@ -146,24 +162,276 @@ pub(super) unsafe fn save_numbers(h: HWND) {
         });
     }
 }
-/// 附近 WiFi: a quiet scan button in the heading, the note and the scanned networks.
-pub(super) unsafe fn nearby(h: HWND, x: i32, y: i32, width: i32, config: &Value) -> i32 {
-    let (scanning, scan) = {
-        let s = ui();
-        (s.scanning, s.scan.clone())
-    };
-    let top = heading(h, x, y, width, "附近 WiFi", "");
-    let scan_text = if scanning {
-        "扫描中…"
+
+unsafe fn setup_guide(h: HWND, y: i32, config: &Value, current: &Network) -> i32 {
+    let account = config["accounts"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty());
+    let wifi = config["wifiRules"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty());
+    if account && wifi {
+        return y;
+    }
+
+    surface(0, y, CW, 94, Surface::Field);
+    let row = card_title(h, y, "首次配置") - 2;
+    for (x, done, label_text) in [
+        (
+            INSET,
+            account,
+            if account {
+                "校园网账号已就绪"
+            } else {
+                "添加校园网账号"
+            },
+        ),
+        (
+            RIGHT - CELL,
+            wifi,
+            if wifi {
+                "守护 WiFi 已添加"
+            } else {
+                "添加需要守护的 WiFi"
+            },
+        ),
+    ] {
+        label(
+            h,
+            0,
+            (x, row + 4, CELL - 92, 24),
+            label_text,
+            single(Font::Medium, if done { Ink::Ok } else { Ink::Secondary }),
+        );
+        if !done {
+            let current = current.clone();
+            click(
+                h,
+                (x + CELL - 86, row, 86, 32),
+                "去添加",
+                Btn::Normal,
+                move |h| {
+                    if x == INSET {
+                        account_dialog(h, None);
+                    } else {
+                        wifi_dialog(h, None, Some(&current));
+                    }
+                },
+            );
+        }
+    }
+    y + 108
+}
+
+unsafe fn accounts(h: HWND, y: i32, config: &Value) -> i32 {
+    let card = surface(0, y, CW, 0, Surface::Field);
+    anchor_at(h, (INSET, y, 1, 1), "账号配置");
+    let mut top = card_title(h, y, "校园网账号");
+    click(
+        h,
+        (RIGHT - 100, y + 8, 100, 32),
+        "添加账号",
+        Btn::Normal,
+        |h| account_dialog(h, None),
+    );
+    let list = config["accounts"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if list.is_empty() {
+        top = para(
+            h,
+            INSET,
+            top,
+            INNER,
+            "添加学号和密码后，连接校园网时可自动认证。",
+            look(Font::Small, Ink::Secondary),
+        ) + 8;
+    }
+    for account in list {
+        let current = config["currentAccountId"] == account["id"];
+        let username = account["username"].as_str().unwrap_or("");
+        let id = account["id"].clone();
+        hairline(INSET, top, INNER);
+        label(
+            h,
+            0,
+            (INSET, top + 16, 24, 24),
+            "",
+            Look {
+                shape: Shape::Mini(current),
+                ..Default::default()
+            },
+        );
+        label(
+            h,
+            0,
+            (INSET + 34, top + 9, INNER - 290, 22),
+            username,
+            single(Font::Strong, Ink::Text),
+        );
+        let mut details = vec![isp_label(account["isp"].as_str().unwrap_or(""))];
+        details.extend(account["serverUrl"].as_str().filter(|url| !url.is_empty()));
+        label(
+            h,
+            0,
+            (INSET + 34, top + 33, INNER - 290, 20),
+            &details.join(" · "),
+            single(Font::Small, Ink::Secondary),
+        );
+
+        let row = top + 12;
+        if current {
+            label(
+                h,
+                0,
+                (RIGHT - 242, row + 6, 100, 22),
+                "默认账号",
+                centered(Font::Small, Ink::Ok),
+            );
+        } else {
+            let id = id.clone();
+            click(
+                h,
+                (RIGHT - 242, row, 100, 34),
+                "设为默认",
+                Btn::Normal,
+                move |_| {
+                    let id = id.clone();
+                    mutate(move |c| c["currentAccountId"] = id.clone());
+                },
+            );
+        }
+        let account = account.clone();
+        click(
+            h,
+            (RIGHT - 136, row, 64, 34),
+            "编辑",
+            Btn::Normal,
+            move |h| account_dialog(h, Some(&account)),
+        );
+        click(
+            h,
+            (RIGHT - 64, row, 64, 34),
+            "删除",
+            Btn::Danger,
+            move |_| remove_account(id.clone()),
+        );
+        top += 58;
+    }
+    set_bottom(card, top + 10);
+    top + 10
+}
+
+unsafe fn nearby(h: HWND, y: i32, config: &Value, scan: &[Value]) -> i32 {
+    let grouped = client::group_scans(scan);
+    let panel = surface(INSET, y, INNER, 0, Surface::Field);
+    let title = if grouped.is_empty() {
+        "未发现附近 WiFi".to_string()
     } else {
-        "扫描附近 WiFi"
+        format!("附近 WiFi（共 {} 个）", grouped.len())
     };
-    let scan_width = width_of(scan_text, Font::Medium) + 16;
+    label(
+        h,
+        0,
+        (INSET + 12, y + 10, INNER - 108, 22),
+        &title,
+        single(Font::Strong, Ink::Text),
+    );
+    click(h, (RIGHT - 74, y + 6, 62, 30), "收起", Btn::Quiet, |h| {
+        ui().scan = Value::Null;
+        render(h);
+    });
+    let mut top = y + 42;
+    if grouped.is_empty() {
+        top = para(
+            h,
+            INSET + 12,
+            top,
+            INNER - 24,
+            "请确认无线网络已开启，或手动添加 WiFi。",
+            look(Font::Small, Ink::Secondary),
+        ) + 6;
+    }
+    for group in grouped {
+        let representative = &group[0];
+        let ssid = representative.ssid.as_deref().unwrap_or("");
+        let saved = group
+            .iter()
+            .find_map(|network| current_rule(config, network));
+        let mut details = Vec::new();
+        if let Some(rssi) = representative.rssi {
+            details.push(format!("信号 {}%", ((rssi + 100) * 100 / 60).clamp(0, 100)));
+        }
+        details.extend(representative.security.clone());
+        if group.len() > 1 {
+            details.push(format!("{} 个接入点", group.len()));
+        }
+        if saved.is_some() {
+            details.push("已添加".into());
+        }
+
+        hairline(INSET + 12, top, INNER - 24);
+        label(
+            h,
+            0,
+            (INSET + 12, top + 6, INNER - 118, 22),
+            ssid,
+            single(Font::Medium, Ink::Text),
+        );
+        label(
+            h,
+            0,
+            (INSET + 12, top + 27, INNER - 118, 18),
+            &details.join(" · "),
+            single(Font::Small, Ink::Secondary),
+        );
+        let pos = (RIGHT - 74, top + 9, 62, 32);
+        if let Some(saved) = saved {
+            let id = json!(saved.id);
+            click(h, pos, "编辑", Btn::Normal, move |h| {
+                let item = ui().config["wifiRules"]
+                    .as_array()
+                    .and_then(|rules| rules.iter().find(|item| item["id"] == id).cloned());
+                if let Some(item) = item {
+                    wifi_dialog(h, Some(&item), None);
+                }
+            });
+        } else {
+            let representative = representative.clone();
+            click(h, pos, "添加", Btn::Normal, move |h| {
+                wifi_dialog(h, None, Some(&representative))
+            });
+        }
+        top += 50;
+    }
+    set_bottom(panel, top + 6);
+    top + 14
+}
+
+unsafe fn wifis(h: HWND, y: i32, config: &Value, current: Network) -> i32 {
+    let (scanning, scan) = {
+        let ui = ui();
+        (ui.scanning, ui.scan.clone())
+    };
+    let card = surface(0, y, CW, 0, Surface::Field);
+    let mut top = card_title(h, y, "WiFi 网络");
+    click(
+        h,
+        (RIGHT - 100, y + 8, 100, 32),
+        "添加 WiFi",
+        Btn::Normal,
+        |h| wifi_dialog(h, None, None),
+    );
     button(
         h,
-        (x + width - scan_width, y + 3, scan_width, 28),
-        scan_text,
-        Btn::Quiet,
+        (RIGHT - 232, y + 8, 124, 32),
+        if scanning {
+            "扫描中…"
+        } else {
+            "扫描附近 WiFi"
+        },
+        Btn::Normal,
         Some(act(|h| {
             if send(Command::Scan) {
                 ui().scanning = true;
@@ -172,881 +440,485 @@ pub(super) unsafe fn nearby(h: HWND, x: i32, y: i32, width: i32, config: &Value)
         })),
         scanning,
     );
-    let mut top = para(
-        h,
-        x,
-        top + 10,
-        width,
-        "扫描附近网络，选择后添加配置或编辑已保存的网络。",
-        look(Font::Small, Ink::Secondary),
-    ) + 10;
-    hairline(x, top, width);
-    top += 1;
-    let Some(networks) = scan.as_array() else {
-        return top;
-    };
-    if networks.is_empty() {
+    if let Some(ssid) = current.ssid.as_deref().filter(|ssid| !ssid.is_empty())
+        && current_rule(config, &current).is_none()
+    {
+        surface(INSET, top, INNER, 48, Surface::Banner);
+        label(
+            h,
+            0,
+            (INSET + 12, top + 12, INNER - 172, 24),
+            &format!("当前已连接「{ssid}」，尚未加入守护列表"),
+            single(Font::Medium, Ink::Text),
+        );
+        click(
+            h,
+            (RIGHT - 146, top + 8, 134, 32),
+            "一键添加此 WiFi",
+            Btn::Normal,
+            move |h| wifi_dialog(h, None, Some(&current)),
+        );
+        top += 58;
+    }
+    if let Some(scan) = scan.as_array() {
+        top = nearby(h, top, config, scan);
+    }
+
+    let mut list: Vec<_> = config["wifiRules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    list.sort_by_key(|item| item["priority"].as_u64().unwrap_or(10));
+    if list.is_empty() {
         top = para(
             h,
-            x,
-            top + 10,
-            width,
-            "未发现网络，请确认 WiFi 已开启，或手动填写 WiFi 名称。",
+            INSET,
+            top,
+            INNER,
+            "暂无已配置的 WiFi 网络",
             look(Font::Small, Ink::Secondary),
-        ) + 10;
-        hairline(x, top, width);
-        return top + 1;
+        ) + 8;
     }
-    for value in networks {
-        let n: Network = serde_json::from_value(value.clone()).unwrap_or_default();
-        let saved = current_rule(config, &n);
-        let percent = n.rssi.map(|r| ((r + 100) * 100 / 60).clamp(0, 100));
-        let mut parts = vec![n.ssid.clone().unwrap_or_default()];
-        if let Some(p) = percent {
-            parts.push(format!("{p}%"));
-        }
-        parts.extend(n.security.clone());
-        parts.extend(n.bssid.clone());
-        if saved.is_some() {
-            parts.push("已保存".into());
-        }
+    for rule in list {
+        let ssid = rule["ssid"].as_str().unwrap_or("");
+        let id = rule["id"].clone();
+        let auth = rule["requiresAuth"] == true;
+        let auto = rule["autoConnect"] == true;
+        let priority = rule["priority"].as_u64().unwrap_or(10);
+        hairline(INSET, top, INNER);
         label(
             h,
             0,
-            (x, top + 16, width - 76, 22),
-            &parts.join(" · "),
-            single(Font::Normal, Ink::Text),
-        );
-        let pos = (x + width - 64, top + 9, 64, 34);
-        match saved {
-            Some(rule) => {
-                let id = json!(rule.id);
-                click(h, pos, "编辑", Btn::Normal, move |h| {
-                    let rule = ui().config["wifiRules"]
-                        .as_array()
-                        .and_then(|r| r.iter().find(|w| w["id"] == id).cloned());
-                    if let Some(rule) = rule {
-                        open_editor(h, WIFI, rule);
-                    }
-                });
-            }
-            None => {
-                click(h, pos, "选择", Btn::Normal, move |h| {
-                    set_draft("wifi.ssid", n.ssid.as_deref().unwrap_or(""));
-                    set_draft("wifi.security", n.security.as_deref().unwrap_or(""));
-                    set_draft("wifi.bssid", n.bssid.as_deref().unwrap_or(""));
-                    render(h);
-                });
-            }
-        }
-        top += 52;
-        hairline(x, top - 1, width);
-    }
-    top
-}
-pub(super) unsafe fn open_editor(h: HWND, page: u16, item: Value) {
-    {
-        let mut s = ui();
-        s.edit = item;
-        s.page = page;
-    }
-    render(h);
-}
-pub(super) unsafe fn error_line(h: HWND, x: i32, y: i32, width: i32, key: &str) -> i32 {
-    let error = ui().drafts.get(key).cloned();
-    match error {
-        Some(error) => para(h, x, y, width, &error, look(Font::Normal, Ink::Bad)) + 10,
-        None => y,
-    }
-}
-/// 账号管理: account rows with a mini card face, then the add form (用户名 | 密码 | 运营商 in
-/// one row, then the server address and the submit button). Returns the bottom edge.
-pub(super) unsafe fn accounts(h: HWND, y: i32, config: &Value) -> i32 {
-    let mut top = heading(h, 0, y, CW, "账号管理", "按顺序依次认证");
-    let list = config["accounts"].as_array().cloned().unwrap_or_default();
-    if list.is_empty() {
-        top = empty_box(h, 0, top, CW, "暂无账号，请添加账号以使用登录功能");
-    }
-    for account in list {
-        let username = account["username"].as_str().unwrap_or("").to_string();
-        let id = account["id"].clone();
-        let current = config["currentAccountId"] == id;
-        label(
-            h,
-            0,
-            (0, top + 13, 58, 38),
-            "",
-            Look {
-                shape: Shape::Mini(current),
-                ..Default::default()
-            },
-        );
-        let actions = 330;
-        label(
-            h,
-            0,
-            (72, top + 12, CW - 72 - actions, 22),
-            &username,
-            single(Font::Code, Ink::Text),
-        );
-        let mut sub = vec![isp_label(account["isp"].as_str().unwrap_or("")).to_string()];
-        sub.extend(
-            account["serverUrl"]
-                .as_str()
-                .filter(|u| !u.is_empty())
-                .map(str::to_owned),
-        );
-        label(
-            h,
-            0,
-            (72, top + 36, CW - 72 - actions, 18),
-            &sub.join(" · "),
-            single(Font::Small, Ink::Secondary),
-        );
-        let row = top + 15;
-        let mut right = CW - 64;
-        click(h, (right, row, 64, 34), "删除", Btn::Danger, {
-            let id = id.clone();
-            move |_| remove_account(id.clone())
-        });
-        right -= 6 + 64;
-        let edit = account.clone();
-        click(h, (right, row, 64, 34), "编辑", Btn::Normal, move |h| {
-            open_editor(h, ACCOUNT, edit.clone())
-        });
-        if current {
-            label(
-                h,
-                0,
-                (right - 6 - 70, row + 7, 64, 20),
-                "使用中",
-                Look {
-                    align: 2,
-                    ..single(Font::Strong, Ink::Ok)
-                },
-            );
-        } else {
-            let width = width_of("使用此账号", Font::Medium) + 30;
-            let use_id = id.clone();
-            click(
-                h,
-                (right - 6 - width, row, width, 34),
-                "使用此账号",
-                Btn::Normal,
-                move |_| {
-                    let id = use_id.clone();
-                    mutate(move |c| c["currentAccountId"] = id.clone());
-                },
-            );
-        }
-        top += 64;
-        hairline(0, top - 1, CW);
-    }
-    top = form_heading(h, 0, top, CW, "添加新账号");
-    let third = (CW - 20) / 3;
-    form(
-        h,
-        130,
-        0,
-        top,
-        third,
-        "用户名",
-        &draft("account.username", ""),
-        "请输入学号/用户名",
-        Some("account.username"),
-        0,
-    );
-    form(
-        h,
-        131,
-        third + 10,
-        top,
-        third,
-        "密码",
-        &draft("account.password", ""),
-        "请输入密码",
-        Some("account.password"),
-        ES_PASSWORD as u32,
-    );
-    let isp_x = 2 * (third + 10);
-    let field_top = para(
-        h,
-        isp_x,
-        top,
-        third,
-        "运营商",
-        look(Font::Small, Ink::Secondary),
-    ) + 6;
-    let values = ["campus", "cmcc", "cucc", "ctcc"];
-    let selected = draft("account.isp", "campus");
-    let titles: Vec<String> = values.iter().map(|v| isp_label(v).to_string()).collect();
-    dropdown(
-        h,
-        (isp_x, field_top, CW - isp_x),
-        "运营商",
-        &titles,
-        values.iter().position(|v| *v == selected).unwrap_or(0),
-        false,
-        move |_, i| set_draft("account.isp", values[i]),
-    );
-    top = field_top + 36 + 12;
-    if !ui().drafts.contains_key("account.server") {
-        set_draft("account.server", "http://10.10.102.50:801");
-    }
-    let submit = width_of("保存并添加账号", Font::Medium) + 30;
-    let bottom = form(
-        h,
-        132,
-        0,
-        top,
-        CW - submit - 10,
-        "登录服务器地址",
-        &draft("account.server", ""),
-        "",
-        Some("account.server"),
-        0,
-    );
-    click(
-        h,
-        (CW - submit, bottom - 12 - 36, submit, 36),
-        "保存并添加账号",
-        Btn::Primary,
-        |h| {
-            let username = text(h, 130).trim().to_string();
-            let secret = text(h, 131);
-            let error = if username.is_empty() || secret.is_empty() {
-                Some("请输入用户名和密码")
-            } else if ui().config["accounts"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|a| a["username"] == json!(username)))
-            {
-                Some("该用户名已存在")
-            } else {
-                None
-            };
-            if let Some(error) = error {
-                set_draft("account.error", error);
-                render(h);
-                return;
-            }
-            ui().drafts.remove("account.error");
-            let id = format!("account-{}", now_ms());
-            let account = json!({"id":id,"name":username,"username":username,"serverUrl":text(h, 132).trim(),"isp":draft("account.isp","campus"),"passwordEdit":{"action":"replace","value":secret}});
-            ui().clear_on_save.push("account.".into());
-            mutate(move |c| {
-                client::list(c, "accounts").push(account.clone());
-                if c["currentAccountId"].is_null() {
-                    c["currentAccountId"] = json!(id);
-                }
-            });
-        },
-    );
-    error_line(h, 0, bottom - 6, CW, "account.error")
-}
-/// WiFi 配置: rules numbered by priority in gold, then the add form. Returns the bottom edge.
-pub(super) unsafe fn wifis(h: HWND, y: i32, config: &Value) -> i32 {
-    let top = heading(h, 0, y, CW, "WiFi 配置", "");
-    let mut top = para(
-        h,
-        0,
-        top + 10,
-        CW,
-        "配置WiFi网络及其连接选项。新添加的WiFi默认启用自动重连，WiFi断开后会自动尝试重新连接。点击刷新图标按钮可切换自动重连状态。",
-        look(Font::Small, Ink::Secondary),
-    ) + 10;
-    hairline(0, top, CW);
-    top += 1;
-    let accounts = config["accounts"].as_array().cloned().unwrap_or_default();
-    let list = config["wifiRules"].as_array().cloned().unwrap_or_default();
-    if list.is_empty() {
-        top = empty_box(h, 0, top, CW, "暂无 WiFi 配置");
-    }
-    for wifi in list {
-        let ssid = wifi["ssid"].as_str().unwrap_or("").to_string();
-        let auth = wifi["requiresAuth"] == true;
-        let auto = wifi["autoConnect"] == true;
-        let priority = wifi["priority"].as_u64().unwrap_or(10);
-        // Actions: auto reconnect (34) | 连接 | 编辑 | 删除, 8 apart; the badge sits before them.
-        let actions = 34 + 8 + 64 + 8 + 64 + 8 + 64;
-        let tag = if auth { "需要认证" } else { "无需认证" };
-        let tag_width = width_of(tag, Font::Tiny) + 16;
-        let info_x = 56;
-        let info_width = CW - actions - 12 - tag_width - 12 - info_x;
-        let mut line = top + 11;
-        line = label(
-            h,
-            0,
-            (info_x, line, info_width, 22),
-            &ssid,
+            (INSET, top + 10, INNER - 382, 22),
+            ssid,
             single(Font::Strong, Ink::Text),
-        ) + 2;
-        let mut sub = vec![];
+        );
+        let mut details = vec![
+            if auth {
+                "需要认证".into()
+            } else {
+                "免认证".into()
+            },
+            format!("优先级 {priority}"),
+        ];
         if auth {
-            let linked: Vec<String> = wifi["linkedAccountIds"]
+            let names: Vec<_> = rule["linkedAccountIds"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|id| accounts.iter().find(|a| &a["id"] == id))
-                .map(|a| {
-                    format!(
-                        "{} ({} - {})",
-                        a["username"].as_str().unwrap_or(""),
-                        isp_label(a["isp"].as_str().unwrap_or("")),
-                        a["serverUrl"].as_str().unwrap_or("")
-                    )
+                .filter_map(|id| {
+                    config["accounts"]
+                        .as_array()?
+                        .iter()
+                        .find(|a| &a["id"] == id)
                 })
+                .filter_map(|account| account["username"].as_str())
                 .collect();
-            if linked.is_empty() {
-                line = label(
-                    h,
-                    0,
-                    (info_x, line, info_width, 18),
-                    "未关联账号（账号可能已删除）",
-                    single(Font::Small, Ink::Bad),
-                ) + 2;
+            details.push(if names.is_empty() {
+                "未关联账号".into()
             } else {
-                sub.push(format!("关联账号: {}", linked.join("，")));
-            }
+                format!("关联账号：{}", names.join("、"))
+            });
         }
-        sub.push(
-            if auto {
-                "断开后自动重连"
-            } else {
-                "手动连接"
-            }
-            .into(),
-        );
-        line = label(
+        label(
             h,
             0,
-            (info_x, line, info_width, 18),
-            &sub.join(" · "),
+            (INSET, top + 34, INNER - 382, 20),
+            &details.join(" · "),
             single(Font::Small, Ink::Secondary),
         );
-        let bottom = line + 11;
-        let middle = (top + bottom) / 2;
-        label(
-            h,
-            0,
-            (0, middle - 15, 44, 30),
-            &format!("{priority:02}"),
-            single(Font::Rank, Ink::Gold),
-        );
-        label(
-            h,
-            0,
-            (info_x + info_width + 12, middle - 10, tag_width, 20),
-            tag,
-            Look {
-                font: Font::Tiny,
-                badge: Some(if auth { Badge::Auth } else { Badge::Neutral }),
-                ..Default::default()
-            },
-        );
-        let id = wifi["id"].clone();
-        let row = middle - 17;
-        let mut x = CW - actions;
-        let toggle_id = id.clone();
+
+        let row = top + 13;
+        let edit_id = id.clone();
         click(
             h,
-            (x, row, 34, 34),
+            (RIGHT - 326, row, 110, 34),
             if auto {
-                "↻ 自动重连"
+                "自动重连 · 开"
             } else {
-                "↻ 手动连接"
+                "自动重连 · 关"
             },
-            Btn::Auto(auto),
+            Btn::Choice(auto),
             move |_| {
-                let id = toggle_id.clone();
-                mutate(move |c| {
-                    for w in client::list(c, "wifiRules") {
-                        if w["id"] == id {
-                            w["autoConnect"] = json!(w["autoConnect"] != true);
+                let id = edit_id.clone();
+                mutate(move |config| {
+                    for item in client::list(config, "wifiRules") {
+                        if item["id"] == id {
+                            item["autoConnect"] = json!(item["autoConnect"] != true);
                         }
                     }
                 });
             },
         );
-        x += 34 + 8;
         let connect = id.as_str().unwrap_or("").to_string();
-        click(h, (x, row, 64, 34), "连接", Btn::Normal, move |_| {
-            send(Command::Connect {
-                id: connect.clone(),
-            });
-        });
-        x += 64 + 8;
-        let edit = wifi.clone();
-        click(h, (x, row, 64, 34), "编辑", Btn::Normal, move |h| {
-            open_editor(h, WIFI, edit.clone())
-        });
-        x += 64 + 8;
-        click(h, (x, row, 64, 34), "删除", Btn::Danger, move |_| {
-            remove_wifi(id.clone())
-        });
-        top = bottom.max(row + 34 + 11);
-        hairline(0, top - 1, CW);
-    }
-    top = form_heading(h, 0, top, CW, "添加 WiFi");
-    for (id, key, title, cue, style) in [
-        (140, "wifi.ssid", "WiFi 名称 (SSID)", "请输入 WiFi 名称", 0),
-        (
-            141,
-            "wifi.security",
-            "安全类型（留空自动识别）",
-            "WPA2 / WPA3 / WPA2-WPA3 / Open",
-            0,
-        ),
-        (
-            142,
-            "wifi.bssid",
-            "BSSID（可选，限定接入点）",
-            "aa:bb:cc:dd:ee:ff",
-            0,
-        ),
-        (
-            143,
-            "wifi.password",
-            "WiFi 密码",
-            "请输入 WiFi 密码（可选）",
-            ES_PASSWORD as u32,
-        ),
-    ] {
-        top = form(
+        click(
             h,
-            id,
-            0,
-            top,
-            CW,
-            title,
-            &draft(key, ""),
-            cue,
-            Some(key),
-            style,
+            (RIGHT - 208, row, 64, 34),
+            "连接",
+            Btn::Normal,
+            move |_| {
+                send(Command::Connect {
+                    id: connect.clone(),
+                });
+            },
         );
-    }
-    let auth = draft("wifi.auth", "1") == "1";
-    for (key, title, desc, value) in [
-        (
-            "wifi.auth",
-            "需要校园网认证",
-            "关闭则视为家庭/热点网络",
-            auth,
-        ),
-        (
-            "wifi.auto",
-            "断开后自动重连",
-            "关闭后需手动连接此 WiFi",
-            draft("wifi.auto", "1") == "1",
-        ),
-    ] {
-        // `.form-group` row: the checkbox, then its description in parentheses.
-        let id = reserve(1);
-        register(
-            id,
-            act(move |h| {
-                set_draft(key, if checked(h, id) { "1" } else { "0" });
-                if key == "wifi.auth" {
-                    ui().drafts.remove("wifi.account");
-                    render(h);
-                }
-            }),
-        );
-        let right = check(h, id, 0, top, title, value);
-        label(
+        let rule = rule.clone();
+        click(
             h,
-            0,
-            (right + 8, top + 5, CW - right - 8, 18),
-            &format!("({desc})"),
-            single(Font::Small, Ink::Secondary),
+            (RIGHT - 136, row, 64, 34),
+            "编辑",
+            Btn::Normal,
+            move |h| wifi_dialog(h, Some(&rule), None),
         );
-        top += 28 + 10;
+        click(
+            h,
+            (RIGHT - 64, row, 64, 34),
+            "删除",
+            Btn::Danger,
+            move |_| remove_wifi(id.clone()),
+        );
+        top += 58;
     }
-    if auth {
-        top = para(h, 0, top, CW, "关联账号", look(Font::Small, Ink::Secondary)) + 6;
-        if accounts.is_empty() {
-            let boxed = surface(0, top, CW, 0, Surface::Warning);
-            let bottom = para(
-                h,
-                12,
-                top + 8,
-                CW - 24,
-                "请先在上方「账号管理」添加账号",
-                look(Font::Normal, Ink::Warn),
-            );
-            set_bottom(boxed, bottom + 8);
-            top = bottom + 8 + 12;
+    set_bottom(card, top + 10);
+    top + 10
+}
+
+unsafe fn selected(h: HWND, id: u16) -> Option<usize> {
+    let control = GetDlgItem(Some(h), id as i32).ok()?;
+    usize::try_from(SendMessageW(control, CB_GETCURSEL, None, None).0).ok()
+}
+
+fn secret_edit(secret: String, clear: bool) -> Value {
+    if clear {
+        json!({"action": "clear"})
+    } else if secret.is_empty() {
+        json!({"action": "keep"})
+    } else {
+        json!({"action": "replace", "value": secret})
+    }
+}
+
+unsafe fn account_dialog(owner: HWND, previous: Option<&Value>) {
+    const USERNAME: u16 = 200;
+    const SECRET: u16 = 201;
+    const ISP: u16 = 202;
+    const NAME: u16 = 203;
+    const SERVER: u16 = 204;
+    const CLEAR: u16 = 205;
+
+    let adding = previous.is_none();
+    let old = previous.unwrap_or(&Value::Null);
+    let id = old["id"]
+        .as_str()
+        .map_or_else(|| format!("account-{}", now_ms()), str::to_owned);
+    let providers = PROVIDERS.map(|value| isp_label(value).to_string());
+    let provider = PROVIDERS
+        .iter()
+        .position(|value| Some(*value) == old["isp"].as_str())
+        .unwrap_or(0);
+    let item = settings_dialog::show(
+        owner,
+        if adding {
+            "添加校园网账号"
         } else {
-            let selected = draft("wifi.account", "");
-            let ids: Vec<String> = accounts
-                .iter()
-                .map(|a| a["id"].as_str().unwrap_or("").to_string())
-                .collect();
-            let titles: Vec<String> = accounts
-                .iter()
-                .map(|a| {
-                    format!(
-                        "{}\n{} · {}",
-                        a["username"].as_str().unwrap_or(""),
-                        isp_label(a["isp"].as_str().unwrap_or("")),
-                        a["serverUrl"].as_str().unwrap_or("")
-                    )
-                })
-                .collect();
-            let chosen = ids
-                .iter()
-                .position(|id| *id == selected)
-                .unwrap_or(usize::MAX);
-            top = choices(h, 0, top, CW, 1, 56, &titles, chosen, move |_, i| {
-                set_draft("wifi.account", &ids[i])
-            }) + 12;
+            "编辑校园网账号"
+        },
+        if adding { "保存并添加" } else { "保存" },
+        |form| {
+            form.field(
+                Always,
+                USERNAME,
+                "学号 / 用户名",
+                old["username"].as_str().unwrap_or(""),
+                0,
+            );
+            form.field(
+                Always,
+                SECRET,
+                if adding {
+                    "密码"
+                } else {
+                    "新密码（留空保留原密码）"
+                },
+                "",
+                ES_PASSWORD as u32,
+            );
+            form.select(Always, ISP, "运营商", &providers, provider);
+            form.advanced(false);
+            if !adding {
+                form.field(
+                    Advanced,
+                    NAME,
+                    "显示名称",
+                    old["name"].as_str().unwrap_or(""),
+                    0,
+                );
+            }
+            form.field(
+                Advanced,
+                SERVER,
+                "登录服务器地址",
+                old["serverUrl"].as_str().unwrap_or(PORTAL_URL),
+                0,
+            );
+            if !adding {
+                form.check(Advanced, CLEAR, "清空已保存密码", false);
+            }
+        },
+        |h| {
+            let username = text(h, USERNAME);
+            let username = username.trim();
+            let secret = text(h, SECRET);
+            if username.is_empty() || (adding && secret.is_empty()) {
+                return Err("请输入学号 / 用户名和密码");
+            }
+            if ui().config["accounts"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["id"] != id && item["username"] == username)
+            }) {
+                return Err("该用户名已存在");
+            }
+            let name = text(h, NAME);
+            let server = text(h, SERVER);
+            let provider = selected(h, ISP)
+                .and_then(|i| PROVIDERS.get(i))
+                .unwrap_or(&PROVIDERS[0]);
+            Ok(json!({
+                "id": id,
+                "name": nonblank(&name).unwrap_or(username),
+                "username": username,
+                "serverUrl": nonblank(&server).unwrap_or(PORTAL_URL),
+                "isp": provider,
+                "passwordEdit": secret_edit(secret, checked(h, CLEAR)),
+            }))
+        },
+    );
+    if let Some(item) = item {
+        if adding {
+            mutate(move |config| {
+                client::list(config, "accounts").push(item.clone());
+                if config["currentAccountId"].is_null() {
+                    config["currentAccountId"] = item["id"].clone();
+                }
+            });
+        } else {
+            put_item("accounts", item);
         }
     }
-    top = form(
-        h,
-        144,
-        0,
-        top,
-        CW,
-        "优先级",
-        &draft("wifi.priority", "10"),
-        "1–99",
-        Some("wifi.priority"),
-        ES_NUMBER as u32,
-    ) - 6;
-    top = para(
-        h,
-        0,
-        top,
-        CW,
-        "数字越小优先级越高（1=最高，99=最低，默认=10）",
-        look(Font::Small, Ink::Secondary),
-    ) + 12;
-    top = error_line(h, 0, top, CW, "wifi.error");
-    let add = width_of("添加 WiFi", Font::Medium) + 30;
-    button(
-        h,
-        (0, top, add, 36),
-        "添加 WiFi",
-        Btn::Primary,
-        Some(act(|h| add_wifi(h))),
-        auth && accounts.is_empty(),
-    );
-    top + 36
 }
-pub(super) unsafe fn add_wifi(h: HWND) {
-    let name = text(h, 140).trim().to_string();
-    let secret = text(h, 143);
-    let typed = text(h, 141).trim().to_string();
-    let resolved = if !secret.is_empty() && (typed.is_empty() || typed.eq_ignore_ascii_case("open"))
-    {
-        Some("WPA2".to_string())
-    } else {
-        Some(typed.clone()).filter(|t| !t.is_empty())
-    };
-    let ap = Some(text(h, 142).trim().to_string()).filter(|b| !b.is_empty());
-    let auth = draft("wifi.auth", "1") == "1";
-    let account = draft("wifi.account", "");
-    // Without a typed security or BSSID any rule with the same name counts as a duplicate.
-    let loose = typed.is_empty() && ap.is_none();
-    let exists = ui().config["wifiRules"].as_array().is_some_and(|rules| {
-        rules.iter().any(|w| {
-            if loose {
-                same_identity(w, &name, None, None)
-            } else {
-                same_identity(w, &name, resolved.as_deref(), ap.as_deref())
-            }
-        })
-    });
-    let error = if name.is_empty() {
-        Some("请输入 WiFi 名称")
-    } else if exists {
-        Some("该 WiFi 配置已存在")
-    } else if auth && account.is_empty() {
-        Some("需要认证的 WiFi 必须选择关联账号")
-    } else {
-        None
-    };
-    if let Some(error) = error {
-        set_draft("wifi.error", error);
-        render(h);
-        return;
-    }
-    ui().drafts.remove("wifi.error");
-    let priority = text(h, 144).parse::<u64>().unwrap_or(10).clamp(1, 99);
-    let rule = json!({
-        "id": format!("wifi-{}", now_ms()),
-        "ssid": name,
-        "passwordEdit": if secret.is_empty() { json!({"action":"clear"}) } else { json!({"action":"replace","value":secret}) },
-        "security": resolved,
-        "bssid": ap,
-        "priority": priority,
-        "autoConnect": draft("wifi.auto", "1") == "1",
-        "requiresAuth": auth,
-        "linkedAccountIds": if auth { vec![account] } else { vec![] },
-    });
-    ui().clear_on_save.push("wifi.".into());
-    mutate(move |c| client::list(c, "wifiRules").push(rule.clone()));
+
+fn nonblank(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
 }
-pub(super) fn password(secret: String, clear: bool) -> Value {
-    if clear {
-        json!({"action":"clear"})
-    } else if secret.is_empty() {
-        json!({"action":"keep"})
-    } else {
-        json!({"action":"replace","value":secret})
-    }
-}
-pub(super) unsafe fn editor_actions(
-    h: HWND,
-    y: i32,
-    remove: &'static str,
-    save: Action,
-    delete: Action,
-) {
-    button(h, (0, y, 120, 36), "保存", Btn::Primary, Some(save), false);
-    button(
-        h,
-        (128, y, 120, 36),
-        remove,
-        Btn::Danger,
-        Some(delete),
-        false,
-    );
-    click(h, (256, y, 100, 36), "取消", Btn::Normal, |h| {
-        go(h, SETTINGS)
-    });
-}
-pub(super) unsafe fn account_editor(h: HWND) {
-    let old = ui().edit.clone();
-    let mut top = heading(h, 0, 8, CW, "编辑账号", "") + 14;
-    for (id, title, key) in [(300, "显示名称", "name"), (301, "用户名", "username")] {
-        top = form(
-            h,
-            id,
-            0,
-            top,
-            CW,
-            title,
-            old[key].as_str().unwrap_or(""),
-            "",
-            None,
-            0,
-        );
-    }
-    top = form(
-        h,
-        302,
-        0,
-        top,
-        CW,
-        "密码（留空保留）",
-        "",
-        "",
-        None,
-        ES_PASSWORD as u32,
-    );
-    let clear = reserve(1);
-    check(h, clear, 0, top - 4, "清空已保存密码", false);
-    top = form(
-        h,
-        303,
-        0,
-        top + 34,
-        CW,
-        "登录服务器地址",
-        old["serverUrl"].as_str().unwrap_or(""),
-        "",
-        None,
-        0,
-    );
-    top = para(h, 0, top, CW, "运营商", look(Font::Small, Ink::Secondary)) + 6;
-    let values = ["campus", "cmcc", "cucc", "ctcc"];
-    let selected = values
-        .iter()
-        .position(|v| Some(*v) == old["isp"].as_str())
-        .unwrap_or(0);
-    ui().drafts
-        .insert("editor.isp".into(), values[selected].into());
-    let titles: Vec<String> = values.iter().map(|v| isp_label(v).to_string()).collect();
-    top = dropdown(
-        h,
-        (0, top, CW),
-        "运营商",
-        &titles,
-        selected,
-        false,
-        move |_, i| set_draft("editor.isp", values[i]),
-    ) + 24;
-    let id = old["id"].clone();
-    let save = act(move |h| {
-        put_item(
-            "accounts",
-            json!({"id":id,"name":text(h, 300),"username":text(h, 301).trim(),"serverUrl":text(h, 303).trim(),"isp":draft("editor.isp","campus"),"passwordEdit":password(text(h, 302), checked(h, clear))}),
-        );
-        go(h, SETTINGS);
-    });
-    let id = old["id"].clone();
-    let delete = act(move |h| {
-        remove_account(id.clone());
-        go(h, SETTINGS);
-    });
-    editor_actions(h, top, "删除账号", save, delete);
-}
-pub(super) unsafe fn wifi_editor(h: HWND) {
-    let (old, accounts) = {
-        let s = ui();
-        (
-            s.edit.clone(),
-            s.config["accounts"].as_array().cloned().unwrap_or_default(),
-        )
-    };
-    let mut top = heading(h, 0, 8, CW, "编辑 WiFi", "") + 14;
-    top = form(
-        h,
-        300,
-        0,
-        top,
-        CW,
-        "WiFi 名称 (SSID)",
-        old["ssid"].as_str().unwrap_or(""),
-        "",
-        None,
-        0,
-    );
-    top = form(
-        h,
-        301,
-        0,
-        top,
-        CW,
-        "WiFi 密码（留空保留）",
-        "",
-        "",
-        None,
-        ES_PASSWORD as u32,
-    );
-    let clear = reserve(1);
-    check(h, clear, 0, top - 4, "清空密码（开放网络）", false);
-    top += 34;
-    for (id, title, key) in [
-        (302, "安全类型（留空自动识别）", "security"),
-        (303, "BSSID（可选，限定接入点）", "bssid"),
-    ] {
-        top = form(
-            h,
-            id,
-            0,
-            top,
-            CW,
-            title,
-            old[key].as_str().unwrap_or(""),
-            "",
-            None,
-            0,
-        );
-    }
-    top = form(
-        h,
-        304,
-        0,
-        top,
-        CW,
-        "优先级",
-        &old["priority"].as_u64().unwrap_or(10).to_string(),
-        "1–99",
-        None,
-        ES_NUMBER as u32,
-    );
-    let auto = reserve(2);
-    check(
-        h,
-        auto,
-        0,
-        top,
-        "断开后自动重连",
-        old["autoConnect"] == true,
-    );
-    check(
-        h,
-        auto + 1,
-        0,
-        top + 36,
-        "需要校园网认证",
-        old["requiresAuth"] == true,
-    );
-    top = para(
-        h,
-        0,
-        top + 82,
-        CW,
-        "关联账号（按下面顺序尝试；可调整序号）",
-        look(Font::Small, Ink::Secondary),
-    ) + 8;
-    let ids = old["linkedAccountIds"]
+
+unsafe fn wifi_dialog(owner: HWND, previous: Option<&Value>, prefill: Option<&Network>) {
+    const SSID: u16 = 200;
+    const AUTH: u16 = 201;
+    const DEFAULT_ACCOUNT: u16 = 202;
+    const AUTO: u16 = 203;
+    const PRIORITY: u16 = 204;
+    const SECURITY: u16 = 205;
+    const BSSID: u16 = 206;
+    const SECRET: u16 = 207;
+    const CLEAR: u16 = 208;
+    const FIRST_ACCOUNT: u16 = 300;
+
+    let adding = previous.is_none();
+    let old = previous.unwrap_or(&Value::Null);
+    let id = old["id"]
+        .as_str()
+        .map_or_else(|| format!("wifi-{}", now_ms()), str::to_owned);
+    let config = ui().config.clone();
+    let accounts = config["accounts"]
         .as_array()
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    let mut linked = vec![];
-    for a in &accounts {
-        let id = a["id"].as_str().unwrap_or("").to_string();
-        let box_id = reserve(2);
-        let name = a["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or(a["username"].as_str())
-            .unwrap_or("账号");
-        check(h, box_id, 0, top + 7, name, ids.contains(&json!(id)));
-        let order = ids
-            .iter()
-            .position(|v| v == &json!(id))
-            .map(|p| p + 1)
-            .unwrap_or(100);
-        field(
-            h,
-            box_id + 1,
-            (CW - 120, top, 120, 36),
-            &order.to_string(),
-            "序号",
-            None,
-            ES_NUMBER as u32,
-        );
-        linked.push((id, box_id));
-        top += 54;
-    }
-    top += 14;
-    let id = old["id"].clone();
-    let save = act(move |h| {
-        let mut chosen: Vec<_> = linked
-            .iter()
-            .filter(|(_, c)| checked(h, *c))
-            .map(|(id, c)| (id.clone(), text(h, c + 1).parse::<u64>().unwrap_or(100)))
-            .collect();
-        chosen.sort_by_key(|(_, n)| *n);
-        let optional = |v: String| {
-            if v.trim().is_empty() {
-                Value::Null
+    let account_ids: Vec<_> = accounts
+        .iter()
+        .map(|a| a["id"].as_str().unwrap_or(""))
+        .collect();
+    let titles: Vec<_> = accounts
+        .iter()
+        .map(|account| {
+            format!(
+                "{} · {}",
+                account["username"].as_str().unwrap_or(""),
+                isp_label(account["isp"].as_str().unwrap_or(""))
+            )
+        })
+        .collect();
+    let current = account_ids
+        .iter()
+        .position(|id| config["currentAccountId"] == *id)
+        .unwrap_or(0);
+    let linked = old["linkedAccountIds"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let initial_ssid = old["ssid"]
+        .as_str()
+        .or_else(|| prefill.and_then(|n| n.ssid.as_deref()))
+        .unwrap_or("");
+    let initial_sec = old["security"]
+        .as_str()
+        .or_else(|| prefill.and_then(|n| n.security.as_deref()))
+        .unwrap_or("");
+    let encrypted = prefill.is_some()
+        && !initial_sec.is_empty()
+        && netmate_ipc::security(initial_sec) != "open";
+
+    let item = settings_dialog::show(
+        owner,
+        if adding {
+            "添加 WiFi 网络"
+        } else {
+            "编辑 WiFi 网络"
+        },
+        if adding { "添加 WiFi" } else { "保存" },
+        |form| {
+            form.field(Always, SSID, "WiFi 名称 (SSID)", initial_ssid, 0);
+            form.auth(AUTH, adding || old["requiresAuth"] == true);
+            if accounts.is_empty() {
+                form.note(Accounts, "还没有可用的校园网账号，可在配置设置中添加。");
+            } else if adding {
+                form.select(Accounts, DEFAULT_ACCOUNT, "关联认证账号", &titles, current);
             } else {
-                json!(v.trim())
+                form.note(Accounts, "勾选参与认证的账号，右侧填尝试顺序");
+                for (index, (title, id)) in titles.iter().zip(&account_ids).enumerate() {
+                    let order = linked.iter().position(|value| value == *id);
+                    form.ordered_account(
+                        FIRST_ACCOUNT + index as u16 * 2,
+                        title,
+                        order.is_some(),
+                        order.map_or(100, |n| n + 1),
+                    );
+                }
             }
-        };
-        let value = json!({
-            "id": id,
-            "ssid": text(h, 300).trim(),
-            "passwordEdit": password(text(h, 301), checked(h, clear)),
-            "security": optional(text(h, 302)),
-            "bssid": optional(text(h, 303)),
-            "priority": text(h, 304).parse::<u64>().unwrap_or(10).clamp(1, 99),
-            "autoConnect": checked(h, auto),
-            "requiresAuth": checked(h, auto + 1),
-            "linkedAccountIds": chosen.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
-        });
-        put_item("wifiRules", value);
-        go(h, SETTINGS);
-    });
-    let id = old["id"].clone();
-    let delete = act(move |h| {
-        remove_wifi(id.clone());
-        go(h, SETTINGS);
-    });
-    editor_actions(h, top, "删除网络", save, delete);
+            form.check(
+                Always,
+                AUTO,
+                "断开后自动重连",
+                adding || old["autoConnect"] == true,
+            );
+            let rank = old["priority"].as_u64().unwrap_or(10).to_string();
+            if adding {
+                form.advanced(encrypted);
+            }
+            form.field(
+                if adding { Advanced } else { Always },
+                PRIORITY,
+                "优先级（1–99，越小越优先）",
+                &rank,
+                (ES_NUMBER | ES_CENTER) as u32,
+            );
+            if !adding {
+                form.advanced(false);
+            }
+            form.field(
+                Advanced,
+                SECURITY,
+                "安全类型（留空自动识别）",
+                initial_sec,
+                0,
+            );
+            form.field(
+                Advanced,
+                BSSID,
+                "BSSID（可选，限定接入点）",
+                old["bssid"].as_str().unwrap_or(""),
+                0,
+            );
+            form.field(
+                Advanced,
+                SECRET,
+                if adding {
+                    "WiFi 密码（开放网络可留空）"
+                } else {
+                    "WiFi 密码（留空保留原密码）"
+                },
+                "",
+                ES_PASSWORD as u32,
+            );
+            if !adding {
+                form.check(Advanced, CLEAR, "清空已保存密码", false);
+            }
+        },
+        |h| {
+            let ssid = text(h, SSID);
+            let ssid = ssid.trim();
+            if ssid.is_empty() {
+                return Err("请输入 WiFi 名称");
+            }
+            let priority = text(h, PRIORITY);
+            let Ok(rank @ 1..=99) = priority.trim().parse::<u64>() else {
+                return Err("优先级需为 1–99");
+            };
+            let typed = text(h, SECURITY);
+            let ap = text(h, BSSID);
+            let ap = nonblank(&ap);
+            let secret = text(h, SECRET);
+            let security = if adding
+                && !secret.is_empty()
+                && nonblank(&typed).is_none_or(|t| netmate_ipc::security(t) == "open")
+            {
+                Some("WPA2")
+            } else {
+                nonblank(&typed)
+            };
+            let auth = checked(h, AUTH);
+            let linked: Vec<&str> = if !auth {
+                Vec::new()
+            } else if adding {
+                selected(h, DEFAULT_ACCOUNT)
+                    .and_then(|i| account_ids.get(i).copied())
+                    .into_iter()
+                    .collect()
+            } else {
+                let mut chosen = Vec::new();
+                for (index, id) in account_ids.iter().enumerate() {
+                    let control = FIRST_ACCOUNT + index as u16 * 2;
+                    if checked(h, control) {
+                        let order = text(h, control + 1)
+                            .trim()
+                            .parse::<u64>()
+                            .unwrap_or(100)
+                            .clamp(1, 100);
+                        chosen.push((*id, order));
+                    }
+                }
+                chosen.sort_by_key(|(_, order)| *order);
+                chosen.into_iter().map(|(id, _)| id).collect()
+            };
+            if adding && auth && linked.is_empty() {
+                return Err("需要校园网认证的 WiFi 请先添加账号");
+            }
+            let identity = if nonblank(&typed).is_none() && ap.is_none() {
+                None
+            } else {
+                security
+            };
+            if adding
+                && ui().config["wifiRules"].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| same_identity(item, ssid, identity, ap))
+                })
+            {
+                return Err("该 WiFi 已在守护列表中");
+            }
+
+            let clear = (adding && secret.is_empty()) || checked(h, CLEAR);
+            Ok(json!({
+                "id": id, "ssid": ssid, "priority": rank, "requiresAuth": auth,
+                "autoConnect": checked(h, AUTO), "security": security, "bssid": ap,
+                "linkedAccountIds": linked, "passwordEdit": secret_edit(secret, clear),
+            }))
+        },
+    );
+    if let Some(item) = item {
+        put_item("wifiRules", item);
+    }
 }

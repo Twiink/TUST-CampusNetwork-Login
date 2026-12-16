@@ -515,9 +515,6 @@ pub(super) unsafe fn strip(h: HWND, y: i32, snapshot: &Value, _config: &Value) -
     top + 22
 }
 
-/// Column width for two-column sections in settings and about (spacing 32).
-pub(super) const COL: i32 = (CW - 32) / 2;
-
 pub(super) unsafe fn details(
     h: HWND,
     x: i32,

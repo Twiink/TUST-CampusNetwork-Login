@@ -159,6 +159,7 @@ internal fun MainActivity.updateDock(){
 
 internal fun MainActivity.updateStatus(){
     updateDock()
+    renderWifiQuickAdd()
     val body=homeBody ?: return
     val network=status.optJSONObject("network") ?: JSONObject();val progress=status.optJSONObject("progress") ?: JSONObject()
     val loaded=status.has("timestamp")

@@ -115,14 +115,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     var countdowns = [(NSView, NSTextField, Bool)]()
     var ticker: Timer?
     // MARK: - 配置设置页状态
-    // 扫描结果、未保存表单草稿、正在执行的编辑和防抖定时器都留在这里。
+    // 扫描结果、正在执行的编辑和防抖定时器都留在这里。
     // 配置保存成功后会重新读取后台 revision，不能把旧草稿覆盖到新配置上。
     var scan: [JSON]?
     var scanning = false
     weak var scanButton: NetMateButton?
-    /// Unsaved add-form input survives re-renders after each configuration save.
-    var drafts = [String: String]()
-    var clearOnSave = [String]()
+    weak var wifiQuickAdd: NSStackView?
+    var wifiQuickIdentity: [String]?
     var saving = false
     var edits = [Edit]()
     var changeHandlers = [ObjectIdentifier: (String) -> Void]()
@@ -143,6 +142,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     var nextCursor: String?
     var logCount: NSTextField?
     var logEmpty: NSTextField?
+    weak var previousLogsButton: NSButton?
+    weak var nextLogsButton: NSButton?
     var logRequest = 0
     var logGeneration = 0
 
@@ -284,6 +285,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         if feedback.stringValue == "后台连接中断，正在重连" { feedback.stringValue = "" }
         refreshDock()
         refreshHome()
+        renderWifiQuickAdd()
         if reloadConfig {
             request("config") { [weak self] fresh in
                 guard let self, !self.saving else { return }
@@ -301,7 +303,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         for sheet in window.sheets { if let view = sheet.contentView { invalidate(view) } }
     }
     func windowWillClose(_ notification: Notification) {
-        if let closing = notification.object as? NSWindow, closing !== window { window.endSheet(closing); closing.contentView = nil } else { NSApp.terminate(nil) }
+        if let closing = notification.object as? NSWindow, closing !== window {
+            if closing.sheetParent === window { window.endSheet(closing) }
+            closing.contentView = nil
+        } else {
+            NSApp.terminate(nil)
+        }
     }
     /// Called from a button inside the sheet: the views (and the running action) are released
     /// after the action returns, not while it still executes.
@@ -337,13 +344,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         if !saving && !config.isEmpty { flush() }
     }
     func flush() {
-        guard !edits.isEmpty else { return }
+        guard !saving, !edits.isEmpty else { return }
         var next = config
         for edit in edits { edit(&next) }
         edits = []; saving = true
         request("save_config", next, { [weak self] value in self?.configReceived(value, saved: true) }, failed: { [weak self] _ in
             guard let self else { return }
-            self.saving = false; self.clearOnSave = []
+            self.saving = false
             self.request("config") { [weak self] value in self?.configReceived(value, saved: false) }
         })
     }
@@ -351,8 +358,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         config = value as? JSON ?? [:]
         if saved {
             saving = false
-            let prefixes = clearOnSave; clearOnSave = []
-            drafts = drafts.filter { key, _ in !prefixes.contains { key.hasPrefix($0) } }
             feedback.stringValue = "配置已保存并生效"
         }
         if !readySent {
@@ -577,28 +582,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         group.addArrangedSubview(f); fillWidth(f, group)
         return f
     }
-    func draft(_ key: String, _ fallback: String = "") -> String { drafts[key] ?? fallback }
-    /// An add-form field whose text is kept in `drafts` across re-renders.
-    func draftEntry(_ key: String, _ title: String, _ name: String, _ placeholder: String, secure: Bool = false, in parent: NSStackView) -> NSTextField {
-        let group = formGroup(title, in: parent)
-        let f = inputField(draft(key), secure: secure, placeholder: placeholder, name: name)
-        onChange(f) { [weak self] value in self?.drafts[key] = value }
-        group.addArrangedSubview(f); fillWidth(f, group)
-        return f
-    }
     @discardableResult func check(_ title: String, _ value: Bool, in parent: NSStackView, _ fn: ((Bool) -> Void)? = nil) -> NSButton {
         let b = NSButton(checkboxWithTitle: title, target: nil, action: nil)
         b.state = value ? .on : .off; b.font = .systemFont(ofSize: 13.5)
         if let fn { bind(b) { [weak b] in fn(b?.state == .on) } }
         parent.addArrangedSubview(b)
         return b
-    }
-    /// A form checkbox with its explanation inline: `label (desc)`.
-    func checkRow(_ title: String, _ desc: String, _ value: Bool, in parent: NSStackView, _ fn: @escaping (Bool) -> Void) {
-        let line = hstack(8, in: parent)
-        check(title, value, in: line, fn)
-        if !desc.isEmpty { tag("(\(desc))", in: line, size: 12.5, color: NetMateColors.secondary) }
-        parent.setCustomSpacing(10, after: line)
     }
     /// `.set`: label and description on the left, a switch on the right, over a hairline.
     func setRow(_ title: String, _ desc: String, _ value: Bool, in parent: NSStackView, _ fn: @escaping (Bool) -> Void) {

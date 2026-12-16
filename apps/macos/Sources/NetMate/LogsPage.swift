@@ -12,13 +12,15 @@ extension App {
 
     func logsPage() {
         let heading = pageTitle("运行日志")
-        let subtitle = tag("连接、认证与恢复记录，保留最近 7 天", in: heading, size: 13, color: NetMateColors.secondary)
+        let subtitle = tag("保留最近 7 天，点击记录查看详情", in: heading, size: 13, color: NetMateColors.secondary)
         subtitle.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         spacer(in: heading)
         // The prototype's refresh button carries the accessible name 搜索 / 刷新.
         button("刷新", in: heading, name: "搜索 / 刷新") { [weak self] in self?.reloadLogs() }
-        // No card: toolbar, level filter, the list under an ink rule, and the footer.
-        let panel = NetMateBox(.vertical, spacing: 0)
+        let panel = NetMateBox(.vertical, padding: insets(10, 12), spacing: 0)
+        panel.fill = NetMateColors.ground
+        panel.stroke = NetMateColors.line
+        panel.radius = 12
         pageHost.addSubview(panel)
         layout(heading, panel, gap: 8)
         let c = panel.content
@@ -31,25 +33,26 @@ extension App {
         keyword.setContentHuggingPriority(.init(1), for: .horizontal)
         toolbar.addArrangedSubview(keyword); logControlHeight(keyword)
         let source = inputField(str(query["source"]) ?? "", placeholder: "全部来源", name: "来源")
-        source.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        source.widthAnchor.constraint(equalToConstant: 124).isActive = true
         source.toolTip = "来源"
         toolbar.addArrangedSubview(source); logControlHeight(source)
-        var hoursValue = 0
-        if let start = (query["startTime"] as? NSNumber)?.int64Value { hoursValue = max(1, Int((nowMs() - start) / 3_600_000)) }
-        let hours = inputField("\(hoursValue)", name: "最近小时")
-        hours.font = .monospacedDigitSystemFont(ofSize: 13.5, weight: .regular)
-        hours.widthAnchor.constraint(equalToConstant: 110).isActive = true
-        hours.toolTip = "最近小时（0=全部）"
+        let hoursValue = (query["startTime"] as? NSNumber).map { max(1, min(168, Int((nowMs() - $0.int64Value) / 3_600_000))) }
+        let hours = numberField(hoursValue.map { String($0) } ?? "", "最近小时", placeholder: "最近小时")
+        hours.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        hours.toolTip = "最近小时（留空或 0 表示全部，最多 168）"
         toolbar.addArrangedSubview(hours); logControlHeight(hours)
         let apply: () -> Void = { [weak self, weak keyword, weak source, weak hours] in
             guard let self, let keyword, let source, let hours else { return }
             self.query["keyword"] = keyword.stringValue
-            self.query["source"] = source.stringValue
-            let h = min(max(hours.integerValue, 0), 168)
+            self.query["source"] = source.stringValue.trimmingCharacters(in: .whitespaces)
+            let h = min(max(Int(hours.stringValue.trimmingCharacters(in: .whitespaces)) ?? 0, 0), 168)
+            hours.stringValue = h > 0 ? String(h) : ""
             if h > 0 { self.query["startTime"] = nowMs() - Int64(h) * 3_600_000 } else { self.query.removeValue(forKey: "startTime") }
             self.reloadLogs()
         }
         bind(keyword, apply)
+        bind(source, apply)
+        bind(hours, apply)
         button("筛选", in: toolbar, apply)
         // `.seg` level filter and the count.
         let controls = hstack(12, in: c, fill: true)
@@ -63,8 +66,7 @@ extension App {
         spacer(in: controls)
         let count = tag("", in: controls, size: 12.5, color: NetMateColors.secondary)
         count.maximumNumberOfLines = 1; count.cell?.wraps = false
-        count.setContentCompressionResistancePriority(.required, for: .horizontal)
-        count.setContentHuggingPriority(.required, for: .horizontal)
+        count.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         logCount = count
         let top = NetMateRule(NetMateColors.ink, thickness: 1.5); c.addArrangedSubview(top); fillWidth(top, c)
         // The list: one four-column row per entry, split by hairlines.
@@ -79,7 +81,7 @@ extension App {
         table.selectionHighlightStyle = .regular; table.style = .plain
         table.target = self; table.action = #selector(logDetails)
         table.setAccessibilityLabel("日志列表")
-        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false; scroll.autohidesScrollers = true
+        let scroll = NSScrollView(); scroll.drawsBackground = false
         scroll.documentView = table; scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.setContentHuggingPriority(.init(1), for: .vertical)
         scroll.setContentCompressionResistancePriority(.init(1), for: .vertical)
@@ -94,24 +96,24 @@ extension App {
         self.table = table
         table.sizeLastColumnToFit()
         // Footer: paging, then the scope and format selects, export and clear.
-        let footer = hstack(12, in: c, fill: true)
+        let footer = hstack(8, in: c, fill: true)
         footer.alignment = .centerY
         footer.edgeInsets = NSEdgeInsets(top: 12, left: 0, bottom: 0, right: 0)
-        button("上一页", in: footer) { [weak self] in
+        previousLogsButton = button("上一页", in: footer) { [weak self] in
             guard let self, !self.cursors.isEmpty else { return }
             self.cursor = self.cursors.removeLast(); self.loadLogs()
         }
-        button("下一页", in: footer) { [weak self] in
+        nextLogsButton = button("下一页", in: footer) { [weak self] in
             guard let self, let next = self.nextCursor else { return }
             self.cursors.append(self.cursor); self.cursor = next; self.loadLogs()
         }
         spacer(in: footer)
         // NetMateSelect's 40 px frame is the 34 px face plus its 3 px open-state ring.
         let scope = dropdown(["全部保留日志", "当前筛选结果"], name: "导出范围", upward: true)
-        scope.widthAnchor.constraint(greaterThanOrEqualToConstant: 156).isActive = true
+        scope.widthAnchor.constraint(equalToConstant: 124).isActive = true
         scope.toolTip = "导出范围"; footer.addArrangedSubview(scope)
         let format = dropdown(["可读文本 LOG", "结构化 JSON"], name: "格式", upward: true)
-        format.widthAnchor.constraint(greaterThanOrEqualToConstant: 156).isActive = true
+        format.widthAnchor.constraint(equalToConstant: 120).isActive = true
         format.toolTip = "格式"; footer.addArrangedSubview(format)
         button("导出日志", in: footer) { [weak self] in
             guard let self else { return }
@@ -142,12 +144,14 @@ extension App {
         loadLogs()
     }
     func loadLogs() {
+        previousLogsButton?.isEnabled = false
+        nextLogsButton?.isEnabled = false
         logRequest += 1
         let token = logRequest
         var q = query
         q["cursor"] = cursor.map { $0 as Any } ?? NSNull()
         q["limit"] = 200
-        request("logs", q) { [weak self] value in
+        request("logs", q, { [weak self] value in
             guard let self, self.page == "日志", self.logRequest == token, let result = value as? JSON,
                   let generation = int(result["generation"]), generation >= self.logGeneration else { return }
             self.logGeneration = generation
@@ -155,9 +159,16 @@ extension App {
             self.nextCursor = flag(result["hasMore"]) ? result["nextCursor"] as? String : nil
             self.table?.reloadData()
             self.logStatus(int(result["total"]) ?? 0)
-        }
+        }, failed: { [weak self] _ in
+            guard let self, self.page == "日志", self.logRequest == token else { return }
+            self.previousLogsButton?.isEnabled = !self.cursors.isEmpty
+            self.logEmpty?.isHidden = false
+            self.logEmpty?.stringValue = "日志读取失败"
+        })
     }
     func logStatus(_ total: Int?) {
+        previousLogsButton?.isEnabled = !cursors.isEmpty
+        nextLogsButton?.isEnabled = nextCursor != nil
         let loaded = entries.count
         if let total { logCount?.stringValue = "共 \(max(total, loaded)) 条，已加载 \(loaded) 条" }
         let level = str(query["level"]) ?? ""

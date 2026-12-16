@@ -499,29 +499,7 @@ pub(super) fn wifis(state: &Rc<RefCell<Ui>>, content: &gtk::Box, config: &Value)
     // Inline nearby scan results (only rendered when user triggers scan)
     let scan = state.borrow().scan.clone();
     if let Some(raw_networks) = scan.as_array() {
-        // 校园网等漫游网络会有多个不同 BSSID 的接入点：按 (SSID, 安全类型) 合并，
-        // 仅保留信号最强的代表项并记录接入点数量，避免列表中出现多个重复的同名 WiFi。
-        let mut grouped: Vec<(Network, usize)> = Vec::new();
-        for value in raw_networks {
-            let n: Network = serde_json::from_value(value.clone()).unwrap_or_default();
-            let Some(ssid) = n.ssid.as_deref().filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let sec_key = n.security.as_deref().map(netmate_ipc::security);
-            if let Some((best, count)) = grouped.iter_mut().find(|(existing, _)| {
-                existing.ssid.as_deref() == Some(ssid)
-                    && existing.security.as_deref().map(netmate_ipc::security) == sec_key
-            }) {
-                *count += 1;
-                if n.rssi.unwrap_or(i32::MIN) > best.rssi.unwrap_or(i32::MIN) {
-                    *best = n;
-                }
-            } else {
-                grouped.push((n, 1));
-            }
-        }
-        grouped.sort_by_key(|(n, _)| std::cmp::Reverse(n.rssi));
-
+        let grouped = client::group_scans(raw_networks);
         let panel = column(&c, 6, &["scan-drawer"]);
         let phead = row(&panel, 8);
         let title = if grouped.is_empty() {
@@ -544,9 +522,11 @@ pub(super) fn wifis(state: &Rc<RefCell<Ui>>, content: &gtk::Box, config: &Value)
                 &["secondary", "small"],
             );
         } else {
-            for (n, ap_count) in grouped {
+            for group in grouped {
+                let n = &group[0];
+                let ap_count = group.len();
                 let ssid = n.ssid.clone().unwrap_or_default();
-                let saved = current_rule(config, &n);
+                let saved = group.iter().find_map(|n| current_rule(config, n));
                 let item = row(&panel, 10);
                 item.add_css_class("scan-row");
                 let info = column(&item, 1, &[]);
