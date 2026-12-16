@@ -31,6 +31,7 @@ pub(super) unsafe fn settings_page(h: HWND) {
         para(h, 0, 8, CW, "加载中…", look(Font::Normal, Ink::Text));
         return;
     }
+    anchor(h, 0, "账号配置");
     let settings = &config["settings"];
     let mut y = pause_banner(h, 8, &config);
     y = setup_guide(h, y, &config, &current);
@@ -225,7 +226,6 @@ unsafe fn setup_guide(h: HWND, y: i32, config: &Value, current: &Network) -> i32
 
 unsafe fn accounts(h: HWND, y: i32, config: &Value) -> i32 {
     let card = surface(0, y, CW, 0, Surface::Field);
-    anchor_at(h, (INSET, y, 1, 1), "账号配置");
     let mut top = card_title(h, y, "校园网账号");
     click(
         h,
