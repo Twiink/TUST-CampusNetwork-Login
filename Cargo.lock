@@ -1415,6 +1415,7 @@ dependencies = [
  "netmate-platform",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "windows",
  "zbus",

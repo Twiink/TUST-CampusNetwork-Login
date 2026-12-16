@@ -1,6 +1,9 @@
 use anyhow::Context;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use netmate_ipc::{Command as IpcCommand, LogQuery, Network, WifiRule, ipc};
+use netmate_ipc::{
+    Command as IpcCommand, LogQuery, Network, WifiRule, ipc,
+    protocol::{CommandError, LOGOUT_INCOMPLETE},
+};
 use serde_json::{Value, json};
 use std::{
     io::{self, IsTerminal, Write},
@@ -388,6 +391,7 @@ struct CliError {
     code: &'static str,
     message: String,
     hint: Option<String>,
+    details: Option<Value>,
     exit: u8,
 }
 
@@ -397,6 +401,7 @@ impl CliError {
             code,
             message: message.into(),
             hint: None,
+            details: None,
             exit,
         }
     }
@@ -407,12 +412,20 @@ impl CliError {
     }
 
     fn backend(error: &anyhow::Error) -> Self {
-        if is_backend_unavailable(error) {
+        if error
+            .downcast_ref::<CommandError>()
+            .is_some_and(|error| error.code == LOGOUT_INCOMPLETE)
+        {
+            let mut result = Self::new(LOGOUT_INCOMPLETE, error.to_string(), 6)
+                .hint("自动认证已暂停。可查询当前状态，确认是否需要重试门户注销");
+            result.details = Some(json!({"paused": true, "logoutConfirmed": false}));
+            result
+        } else if is_backend_unavailable(error) {
             Self::new("BACKEND_UNAVAILABLE", "NetMate 后台未运行", 3)
                 .hint("运行 `netmate-cli agent start` 后重试；启动可能触发自动连接")
         } else if is_backend_timeout(error) {
             Self::new("BACKEND_TIMEOUT", "等待 NetMate 后台响应超时", 6)
-                .hint("检查后台负载或网络连接后重试")
+                .hint("如果刚执行了修改，先确认实际状态再决定是否重试")
         } else {
             let text = error.to_string();
             let (code, hint) = if text.contains("配置已变化") {
@@ -522,12 +535,7 @@ async fn dispatch(cli: &Cli) -> Result<Value, CliError> {
             .hint("运行 `netmate-cli --help` 查看可用命令"));
     };
     match command {
-        Schema => {
-            let root = Cli::command();
-            Ok(
-                json!({"schemaVersion": 1, "program": "netmate-cli", "version": env!("CARGO_PKG_VERSION"), "commands": command_schema(&root)}),
-            )
-        }
+        Schema => Ok(cli_schema()),
         Status => status().await,
         Doctor => doctor().await,
         Config { command } => match command {
@@ -545,10 +553,10 @@ async fn dispatch(cli: &Cli) -> Result<Value, CliError> {
         Agent { command } => match command {
             AgentCommands::Status => status().await,
             AgentCommands::Start => {
-                let already_running = ipc::connect().await.is_ok();
+                let already_running = status().await?["running"] == true;
                 if !already_running {
                     confirm(cli, "启动 NetMate 后台；启动时可能自动连接 WiFi")?;
-                    start_agent().await?;
+                    start_agent_process(true).await?;
                 }
                 Ok(
                     json!({"running": true, "action": if already_running {"already_running"} else {"started"}, "startupMayConnect": !already_running}),
@@ -563,7 +571,7 @@ async fn dispatch(cli: &Cli) -> Result<Value, CliError> {
         },
         Ui { command } => match command {
             UiCommands::Open => {
-                if ipc::connect().await.is_ok() {
+                if status().await?["running"] == true {
                     request(IpcCommand::OpenUi).await?;
                 } else {
                     confirm(cli, "启动 NetMate 界面和后台；后台启动时可能自动连接 WiFi")?;
@@ -574,15 +582,18 @@ async fn dispatch(cli: &Cli) -> Result<Value, CliError> {
         },
         Login => {
             confirm(cli, "在当前 WiFi 上执行校园网认证")?;
-            request(IpcCommand::Login).await
+            request(IpcCommand::Login).await?;
+            Ok(json!({"accepted": true, "action": "login_started"}))
         }
         Logout => {
             confirm(cli, "注销当前门户会话并暂停自动认证")?;
-            request(IpcCommand::Logout).await
+            request(IpcCommand::Logout).await?;
+            Ok(json!({"paused": true, "logoutConfirmed": true}))
         }
         Retry => {
             confirm(cli, "立即启动网络恢复，可能切换 WiFi 或重新认证")?;
-            request(IpcCommand::Retry).await
+            request(IpcCommand::Retry).await?;
+            Ok(json!({"accepted": true, "action": "retry_started"}))
         }
         StopRecovery => request(IpcCommand::StopRecovery).await,
         Update { command } => update_command(command, cli).await,
@@ -591,7 +602,7 @@ async fn dispatch(cli: &Cli) -> Result<Value, CliError> {
 }
 
 async fn status() -> Result<Value, CliError> {
-    match ipc::request(IpcCommand::Snapshot).await {
+    match request_with_deadline(IpcCommand::Snapshot).await {
         Ok(snapshot) => Ok(json!({"running": true, "snapshot": snapshot})),
         Err(error) if is_backend_unavailable(&error) => Ok(json!({
             "running": false,
@@ -645,19 +656,18 @@ fn evaluate_doctor(snapshot: &Value, config: &Value) -> Value {
     let accounts = accounts_slice.len();
 
     let mut checks = vec![json!({"name": "backend", "status": "ok", "detail": "后台正在运行"})];
-    if snapshot["network"]["ipv4"].is_string() {
+    if network.connected() {
         checks.push(json!({"name": "network", "status": "ok", "detail": snapshot["network"]}));
     } else {
         checks.push(
-            json!({"name": "network", "status": "warning", "detail": "当前没有可用 IPv4 地址"}),
+            json!({"name": "network", "status": "error", "detail": "当前没有可用 IPv4 地址"}),
         );
     }
-    if snapshot["internetReachable"].as_bool() == Some(true) {
+    if snapshot["internetReachable"] == true && snapshot["phase"] != "offline" {
         checks.push(json!({"name": "internet", "status": "ok", "detail": "互联网可达"}));
     } else {
-        checks.push(
-            json!({"name": "internet", "status": "warning", "detail": "后台未确认互联网可达"}),
-        );
+        checks
+            .push(json!({"name": "internet", "status": "error", "detail": "后台未确认互联网可达"}));
     }
     if snapshot["requiresAuth"].as_bool() == Some(true) && !has_usable_account {
         checks.push(json!({"name": "account", "status": "error", "detail": "当前网络需要认证，但未配置可用账号或 WiFi 规则"}));
@@ -740,11 +750,24 @@ async fn account_command(command: &AccountCommands, cli: &Cli) -> Result<Value, 
             save_config(config).await
         }
         AccountCommands::Update(update) => {
-            if update.clear_password {
+            let mut config = request(IpcCommand::Config).await?;
+            let existing = find_by_id(&config, "accounts", &update.id)?;
+            let server_changed = update
+                .server_url
+                .as_ref()
+                .is_some_and(|url| existing["serverUrl"] != url.as_str());
+            if server_changed && update.clear_password {
+                confirm(cli, "更改认证服务器地址并删除此账号的系统凭据")?;
+            } else if server_changed {
+                let action = if existing["hasPassword"] == true && !update.set_password {
+                    "更改认证服务器地址，后续认证将向新地址提交此账号已保存的凭据"
+                } else {
+                    "更改此账号后续认证使用的服务器地址"
+                };
+                confirm(cli, action)?;
+            } else if update.clear_password {
                 confirm(cli, "删除此账号的系统凭据")?;
             }
-            let mut config = request(IpcCommand::Config).await?;
-            find_by_id(&config, "accounts", &update.id)?;
             let password = if update.set_password {
                 Some(read_password("新校园网账号密码")?)
             } else {
@@ -1104,31 +1127,49 @@ async fn save_config(config: Value) -> Result<Value, CliError> {
 }
 
 async fn request(command: IpcCommand) -> Result<Value, CliError> {
-    ipc::request(command)
+    request_with_deadline(command)
         .await
         .map_err(|error| CliError::backend(&error))
 }
 
-async fn start_agent() -> Result<(), CliError> {
-    if ipc::connect().await.is_ok() {
-        return Ok(());
-    }
-    start_agent_process(true).await
+async fn request_with_deadline(command: IpcCommand) -> anyhow::Result<Value> {
+    let seconds = match command {
+        // 扫描、远程请求、磁盘写入和系统凭据交互可能需要更久。
+        IpcCommand::Scan
+        | IpcCommand::SaveConfig(_)
+        | IpcCommand::Login
+        | IpcCommand::Logout
+        | IpcCommand::ClearLogs
+        | IpcCommand::ExportLogs { .. }
+        | IpcCommand::UpdateCheck
+        | IpcCommand::UpdateInstall => 60,
+        _ => 5,
+    };
+    tokio::time::timeout(Duration::from_secs(seconds), ipc::request(command))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "等待后台响应超时"))?
 }
 
 async fn wait_for_agent_stop() -> Result<(), CliError> {
-    for _ in 0..30 {
-        if ipc::connect().await.is_err() {
-            return Ok(());
+    let wait = async {
+        loop {
+            match ipc::connect().await {
+                Err(error) if is_backend_unavailable(&error) => return Ok(()),
+                Err(error) => return Err(CliError::backend(&error)),
+                Ok(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    Err(CliError::new(
-        "BACKEND_STOP_TIMEOUT",
-        "已发送退出请求，但 NetMate 后台尚未完全停止",
-        6,
-    )
-    .hint("稍后运行 `netmate-cli status --json` 确认后台状态"))
+    };
+    tokio::time::timeout(Duration::from_secs(3), wait)
+        .await
+        .unwrap_or_else(|_| {
+            Err(CliError::new(
+                "BACKEND_STOP_TIMEOUT",
+                "已发送退出请求，但 NetMate 后台尚未完全停止",
+                6,
+            )
+            .hint("稍后运行 `netmate-cli status --json` 确认后台状态"))
+        })
 }
 
 async fn start_agent_process(background: bool) -> Result<(), CliError> {
@@ -1165,31 +1206,37 @@ async fn start_agent_process(background: bool) -> Result<(), CliError> {
         .spawn()
         .with_context(|| format!("无法启动 NetMate 后台：{}", agent.display()))
         .map_err(CliError::from)?;
-    for _ in 0..60 {
-        if ipc::connect().await.is_ok() {
-            return Ok(());
-        }
-        if let Ok(Some(exit_status)) = child.try_wait() {
-            let mut detail = String::new();
-            if let Some(stderr) = child.stderr.take() {
-                let mut buffer = Vec::new();
-                let _ = stderr.take(4096).read_to_end(&mut buffer).await;
-                detail = String::from_utf8_lossy(&buffer).trim().to_owned();
+    let wait = async {
+        loop {
+            if ipc::request(IpcCommand::Snapshot).await.is_ok() {
+                return Ok(());
             }
-            let message = if detail.is_empty() {
-                format!("NetMate 后台提前退出（{exit_status}）")
-            } else {
-                format!("NetMate 后台启动失败：{detail}")
-            };
-            return Err(CliError::new("BACKEND_START_FAILED", message, 3)
-                .hint("检查系统凭据存储、配置文件和 NetMate 日志"));
+            if let Ok(Some(exit_status)) = child.try_wait() {
+                let mut detail = String::new();
+                if let Some(stderr) = child.stderr.take() {
+                    let mut buffer = Vec::new();
+                    let _ = stderr.take(4096).read_to_end(&mut buffer).await;
+                    detail = String::from_utf8_lossy(&buffer).trim().to_owned();
+                }
+                let message = if detail.is_empty() {
+                    format!("NetMate 后台提前退出（{exit_status}）")
+                } else {
+                    format!("NetMate 后台启动失败：{detail}")
+                };
+                return Err(CliError::new("BACKEND_START_FAILED", message, 3)
+                    .hint("检查系统凭据存储、配置文件和 NetMate 日志"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    Err(
-        CliError::new("BACKEND_START_FAILED", "等待 NetMate 后台启动超时", 3)
-            .hint("检查系统凭据存储和 NetMate 日志；后台启动可能触发自动连接"),
-    )
+    };
+    tokio::time::timeout(Duration::from_secs(6), wait)
+        .await
+        .unwrap_or_else(|_| {
+            Err(
+                CliError::new("BACKEND_START_FAILED", "等待 NetMate 后台启动超时", 3)
+                    .hint("检查系统凭据存储和 NetMate 日志；后台启动可能触发自动连接"),
+            )
+        })
 }
 
 fn confirm(cli: &Cli, action: &str) -> Result<(), CliError> {
@@ -1558,23 +1605,40 @@ fn not_found(kind: &str, id: &str) -> CliError {
     CliError::new("NOT_FOUND", format!("未找到{kind} `{id}`"), 2)
 }
 
+fn cli_schema() -> Value {
+    let mut root = Cli::command();
+    root.build();
+    json!({
+        "schemaVersion": 1,
+        "program": "netmate-cli",
+        "version": env!("CARGO_PKG_VERSION"),
+        "commands": command_schema(&root)
+    })
+}
+
 fn command_schema(command: &clap::Command) -> Value {
-    let args = command.get_arguments().map(|argument| {
-        let help = argument.get_help().map(ToString::to_string);
-        json!({
-            "name": argument.get_id().as_str(),
-            "long": argument.get_long(),
-            "short": argument.get_short().map(|short| short.to_string()),
-            "required": argument.is_required_set(),
-            "positional": argument.get_index().is_some(),
-            "action": format!("{:?}", argument.get_action()),
-            "possibleValues": argument.get_possible_values().iter().map(|value| value.get_name()).collect::<Vec<_>>(),
-            "help": help
+    let args = command
+        .get_arguments()
+        .map(|argument| {
+            let help = argument.get_help().map(ToString::to_string);
+            json!({
+                "name": argument.get_id().as_str(),
+                "long": argument.get_long(),
+                "short": argument.get_short().map(|short| short.to_string()),
+                "required": argument.is_required_set(),
+                "positional": argument.is_positional(),
+                "index": argument.get_index(),
+                "action": format!("{:?}", argument.get_action()),
+                "possibleValues": argument.get_possible_values().iter()
+                    .filter(|_| argument.get_action().takes_values())
+                    .map(|value| value.get_name()).collect::<Vec<_>>(),
+                "help": help
+            })
         })
-    }).collect::<Vec<_>>();
+        .collect::<Vec<_>>();
     let subcommands = command
         .get_subcommands()
-        .filter(|child| !child.is_hide_set())
+        .filter(|child| !child.is_hide_set() && child.get_name() != "help")
         .map(command_schema)
         .collect::<Vec<_>>();
     json!({"name": command.get_name(), "about": command.get_about().map(ToString::to_string), "arguments": args, "subcommands": subcommands})
@@ -1596,6 +1660,9 @@ fn print_error(json_output: bool, error: CliError) {
         let mut detail = json!({"code": error.code, "message": error.message});
         if let Some(hint) = error.hint {
             detail["hint"] = json!(hint);
+        }
+        if let Some(details) = error.details {
+            detail["details"] = details;
         }
         eprintln!("{}", json!({"ok": false, "error": detail}));
     } else {
@@ -1661,6 +1728,7 @@ fn format_doctor_text(value: &Value) -> String {
 }
 
 fn text_result(command: Option<&Commands>, value: &Value) -> String {
+    let pretty_json = || serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
     match command {
         Some(Commands::Status)
         | Some(Commands::Agent {
@@ -1683,6 +1751,19 @@ fn text_result(command: Option<&Commands>, value: &Value) -> String {
             )
         }
         Some(Commands::Doctor) => format_doctor_text(value),
+        Some(Commands::Config { .. })
+        | Some(Commands::Settings {
+            command: SettingsCommands::Get { .. } | SettingsCommands::List,
+        }) => pretty_json(),
+        Some(Commands::Login | Commands::Retry) => {
+            let task = if matches!(command, Some(Commands::Login)) {
+                "校园网认证"
+            } else {
+                "网络恢复"
+            };
+            format!("已提交{task}请求。请运行 `netmate-cli status` 查看结果")
+        }
+        Some(Commands::Logout) => "已注销门户会话，自动认证已暂停".into(),
         Some(Commands::Logs {
             command: LogsCommands::List(_),
         }) => {
@@ -1744,13 +1825,13 @@ fn text_result(command: Option<&Commands>, value: &Value) -> String {
             Some("already_running") => "后台已在运行".into(),
             Some("started") => "后台已启动".into(),
             Some("stopped") => "后台已停止".into(),
-            _ => serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
+            _ => pretty_json(),
         },
         _ if value["path"].is_string() => {
             format!("已导出到 {}", value["path"].as_str().unwrap_or(""))
         }
         _ if value.is_boolean() && value == true => "操作成功".into(),
-        _ => serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
+        _ => pretty_json(),
     }
 }
 
@@ -1767,11 +1848,36 @@ mod tests {
 
     #[test]
     fn schema_contains_command_descriptions_and_supported_options() {
-        let schema = command_schema(&Cli::command());
+        let document = cli_schema();
+        let schema = &document["commands"];
         let commands = schema["subcommands"].as_array().unwrap();
         assert!(commands.iter().any(|command| command["name"] == "account"));
         assert!(commands.iter().any(|command| command["name"] == "logs"));
-        assert!(serde_json::to_string(&schema).is_ok());
+        let settings = commands
+            .iter()
+            .find(|command| command["name"] == "settings")
+            .unwrap();
+        let set = settings["subcommands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|command| command["name"] == "set")
+            .unwrap();
+        let args = set["arguments"].as_array().unwrap();
+        let positional = args
+            .iter()
+            .filter(|arg| arg["positional"] == true)
+            .map(|arg| {
+                (
+                    arg["name"].as_str().unwrap(),
+                    arg["index"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(positional, [("key", 1), ("value", 2)]);
+        let yes = args.iter().find(|arg| arg["long"] == "yes").unwrap();
+        assert_eq!(yes["positional"], false);
+        assert_eq!(yes["possibleValues"], json!([]));
     }
 
     #[test]

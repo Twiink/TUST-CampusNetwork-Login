@@ -21,7 +21,7 @@ def main():
                 [binary, *arguments],
                 env=environment,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=20,
             )
 

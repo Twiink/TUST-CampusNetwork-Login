@@ -282,7 +282,7 @@ async fn run() -> Result<()> {
               // 恢复任务运行期间可能收到系统网络事件。任务结束后立即再检查一次，
               // 否则网络已经变化却要等到下一次心跳才被发现。
               if network_dirty{network_dirty=false;next_check=tokio::time::Instant::now()+Duration::from_millis(200);}
-              if let Some(Ok((engine,result)))=result{session=engine.session;offline_streak=engine.offline_streak;let mut final_state=engine.state;if let Err(error)=result{final_state.phase="failed".into();final_state.message=netmate_core::journal::redact(&error.to_string());}
+              if let Some(Ok((engine,result)))=result{session=engine.session;offline_streak=engine.offline_streak;let mut final_state=engine.state;if let Err(error)=result{final_state.phase="failed".into();final_state.message=netmate_core::journal::redact(&error.to_string());logs.write("error", &final_state.message);}
                if final_state.phase=="network-changed"{next_check=tokio::time::Instant::now()+Duration::from_millis(200);}
                if let Some(deadline)=final_state.next_retry_at{next_check=next_check.min(tokio::time::Instant::now()+Duration::from_millis(deadline.saturating_sub(now())));}
                let settings=&config.settings;
@@ -329,7 +329,7 @@ async fn run() -> Result<()> {
              },
              _=tokio::time::sleep_until(update_at)=>{
               update_at=tokio::time::Instant::now()+Duration::from_secs(86400);
-              if config.settings.auto_update{let available=available.clone();operations.spawn(async move{if let Ok(release)=netmate_core::update::check().await{*available.lock().unwrap()=release;}});}
+              if config.settings.auto_update{let available=available.clone();operations.spawn(async move{if let Ok(release)=check_for_update().await{*available.lock().unwrap()=release;}});}
              },
              Some(call)=requests.recv()=>{
               // 扫描/日志/更新移出主循环。每类任务各有一个信号量闸门，
@@ -338,7 +338,7 @@ async fn run() -> Result<()> {
                if let Ok(permit)=scan_gate.clone().try_acquire_owned(){let platform=platform.clone();operations.spawn(async move{let _permit=permit;let result=platform.scan().await.and_then(|v|serde_json::to_value(v).map_err(Into::into));let _=call.reply.send(result);});}else{let _=call.reply.send(Err(anyhow::anyhow!("WiFi 正在扫描")));}continue;
               }
               if matches!(call.command,Command::UpdateCheck){
-               if let Ok(permit)=update_gate.clone().try_acquire_owned(){let available=available.clone();operations.spawn(async move{let _permit=permit;let result=netmate_core::update::check().await.map(|release|{*available.lock().unwrap()=release.clone();json!(release)});let _=call.reply.send(result);});}else{let _=call.reply.send(Err(anyhow::anyhow!("正在检查更新")));}continue;
+               if let Ok(permit)=update_gate.clone().try_acquire_owned(){let available=available.clone();operations.spawn(async move{let _permit=permit;let result=check_for_update().await.map(|release|{*available.lock().unwrap()=release.clone();json!(release)});let _=call.reply.send(result);});}else{let _=call.reply.send(Err(anyhow::anyhow!("正在检查更新")));}continue;
               }
               if matches!(call.command,Command::Logs(_)|Command::ClearLogs|Command::ExportLogs{..}) {
                if let Ok(permit)=journal_gate.clone().try_acquire_owned(){let journal=journal.clone();let directory=directory.clone();let state=state.clone();operations.spawn(async move{let _permit=permit;let result=tokio::task::spawn_blocking(move||journal_request(call.command,&journal,&directory,&state)).await.unwrap_or_else(|error|Err(error.into()));let _=call.reply.send(result);});}
@@ -355,21 +355,59 @@ async fn run() -> Result<()> {
                match tokio::task::spawn_blocking(move||store_ref.save(&copy)).await {
                 Ok(Ok(())) => {
                  config=next;
-                 let active_session=session.take();
-                 state.send_modify(|s|{s.revision=config.revision;s.paused=true;s.next_retry_at=None;s.phase="paused".into();s.sequence+=1;});
+                 let revision = config.revision;
+                 // 保留最后一次确认的门户地址，供网络暂时中断后的注销重试使用。
+                 let active_session = session.clone();
+                 state.send_modify(|s| {
+                     s.revision = revision;
+                     s.paused = true;
+                     s.next_retry_at = None;
+                     s.phase = "paused".into();
+                     s.message = "自动认证已暂停，正在注销门户会话".into();
+                     s.sequence += 1;
+                 });
                  let platform=platform.clone();
                  let portals=portals.clone();
                  let state=state.clone();
-                 let fallback_server=config.current_account_id.as_ref().and_then(|id|config.accounts.iter().find(|a|&a.id==id)).map(|a|a.server_url.clone());
+                 let logs = logs.clone();
+                 let fallback_server = config.current_account_id.as_ref()
+                     .and_then(|id| config.accounts.iter().find(|a| &a.id == id))
+                     .map(|a| a.server_url.clone());
                  operations.spawn(async move {
-                  let result: Result<Value> = async {
-                   let network=platform.snapshot().await?;
-                   let server=active_session.as_ref().filter(|s|s.0==network.key()).map(|s|s.1.clone()).or(fallback_server).ok_or_else(||anyhow::anyhow!("无法确定当前认证服务器"))?;
-                   portals.for_network(&network)?.logout(&server).await?;
-                   state.send_modify(|s|{s.authenticated=false;s.internet_reachable=false;s.message="已注销，自动认证已暂停".into();s.sequence+=1;});
-                   Ok(json!(true))
-                  }.await;
-                  let _=call.reply.send(result);
+                     let result: Result<()> = async {
+                         let network = platform.snapshot().await?;
+                         let server = active_session
+                             .filter(|session| session.0 == network.key())
+                             .map(|session| session.1)
+                             .or(fallback_server)
+                             .ok_or_else(|| anyhow::anyhow!("无法确定当前认证服务器"))?;
+                         portals.for_network(&network)?.logout(&server).await
+                     }.await;
+                     let message = match &result {
+                         Ok(()) => "已注销门户会话，自动认证已暂停".to_owned(),
+                         Err(error) => {
+                             let reason = netmate_core::journal::redact(&error.to_string());
+                             let message = format!("自动认证已暂停，门户注销未确认：{reason}");
+                             logs.write("warn", &message);
+                             message
+                         }
+                     };
+                     state.send_if_modified(|s| {
+                         // 如果用户已重新登录，较早的注销响应不能改写新的状态。
+                         if s.revision != revision || !s.paused {
+                             return false;
+                         }
+                         if result.is_ok() {
+                             s.authenticated = false;
+                             s.internet_reachable = false;
+                         }
+                         s.message = message.clone();
+                         s.sequence += 1;
+                         true
+                     });
+                     let _ = call.reply.send(result.map(|()| json!(true)).map_err(|_| {
+                         CommandError { code: LOGOUT_INCOMPLETE.into(), message }.into()
+                     }));
                  });
                 }
                 Ok(Err(error)) => { let _=call.reply.send(Err(error)); }
@@ -454,14 +492,12 @@ fn start_job(
                 // 只在阶段变化时写日志，不在每次轮询都写。界面通过 `watch`
                 // 拿完整快照；日志库用于事后审计和导出，不需要记录每一帧。
                 if *last_phase.lock().unwrap() != snapshot.phase {
-                    logs.write(
-                        if snapshot.phase == "failed" {
-                            "warn"
-                        } else {
-                            "info"
-                        },
-                        &format!("{} · {}", snapshot.phase, snapshot.message),
-                    );
+                    let level = match snapshot.phase.as_str() {
+                        "failed" => "error",
+                        "cooldown" => "warn",
+                        _ => "info",
+                    };
+                    logs.write(level, &format!("{} · {}", snapshot.phase, snapshot.message));
                     *last_phase.lock().unwrap() = snapshot.phase.clone();
                 }
                 let mut snapshot = snapshot.clone();
@@ -475,6 +511,15 @@ fn start_job(
             .await;
         (engine, result)
     })
+}
+
+async fn check_for_update() -> Result<Option<netmate_core::update::Release>> {
+    if cfg!(feature = "test-driver") {
+        // 测试驱动使用确定的“已是最新版本”，避免依赖外部更新服务器。
+        Ok(None)
+    } else {
+        netmate_core::update::check().await
+    }
 }
 
 fn journal_request(
@@ -495,34 +540,8 @@ fn journal_request(
             Ok(json!(generation))
         }
         Command::ExportLogs { query, format } => {
-            // 导出目录只保留最近一次文件。旧导出可能包含用户以为已经清除的
-            // 敏感信息，不能无限堆积在磁盘上。
-            let export = directory.join("exports");
-            std::fs::create_dir_all(&export)?;
-            for entry in std::fs::read_dir(&export)? {
-                let path = entry?.path();
-                if path.is_file() {
-                    std::fs::remove_file(path)?;
-                }
-            }
-            let path = export.join(format!(
-                "netmate-logs-{}.{}",
-                now(),
-                if format == "json" { "json" } else { "txt" }
-            ));
-            let mut options = std::fs::OpenOptions::new();
-            options.create_new(true).write(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let file = options.open(&path)?;
-            if let Err(error) = journal.export(&query, std::io::BufWriter::new(file), &format) {
-                let _ = std::fs::remove_file(&path);
-                return Err(error);
-            }
-            Ok(json!({"path":path}))
+            let path = logging::export(&journal, directory, &query, &format)?;
+            Ok(json!({"path": path}))
         }
         _ => unreachable!(),
     }

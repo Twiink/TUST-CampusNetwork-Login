@@ -8,7 +8,7 @@
 //! 只要其中一项变化，之前保存的认证状态和 PortalPool 就必须失效。不能只比较
 //! SSID：同名 AP 可能属于不同网络，或者需要不同的门户会话。
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub use netmate_ipc::dto::{
@@ -180,7 +180,7 @@ impl Config {
             {
                 bail!("账号配置无效")
             }
-            let url = url::Url::parse(&a.server_url)?;
+            let url = url::Url::parse(&a.server_url).context("认证服务器地址无效")?;
             if !["http", "https"].contains(&url.scheme())
                 || url.host_str().is_none()
                 || !url.username().is_empty()
