@@ -1,16 +1,19 @@
 use anyhow::Context;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use netmate_ipc::{Command as IpcCommand, LogQuery, ipc};
+use netmate_ipc::{Command as IpcCommand, LogQuery, Network, WifiRule, ipc};
 use serde_json::{Value, json};
 use std::{
     io::{self, IsTerminal, Write},
     process::ExitCode,
     time::Duration,
 };
+use tokio::io::AsyncReadExt;
 
 #[cfg(unix)]
 use std::io::BufRead;
 
+#[cfg(unix)]
+const PASSWORD_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 #[cfg(unix)]
 static PASSWORD_TTY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 #[cfg(unix)]
@@ -38,8 +41,8 @@ unsafe extern "system" {
 
 #[cfg(windows)]
 unsafe extern "system" fn restore_password_console_on_signal(_event: u32) -> i32 {
-    let console = PASSWORD_CONSOLE.load(std::sync::atomic::Ordering::Relaxed);
-    let mode = PASSWORD_CONSOLE_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    let console = PASSWORD_CONSOLE.load(std::sync::atomic::Ordering::Acquire);
+    let mode = PASSWORD_CONSOLE_MODE.load(std::sync::atomic::Ordering::Acquire);
     if !console.is_null() {
         unsafe {
             SetConsoleMode(console, mode);
@@ -48,54 +51,16 @@ unsafe extern "system" fn restore_password_console_on_signal(_event: u32) -> i32
     unsafe { ExitProcess(130) }
 }
 
-#[cfg(windows)]
-fn install_password_console_signal_handler(
-    console: *mut std::ffi::c_void,
-    mode: u32,
-) -> Result<(), CliError> {
-    PASSWORD_CONSOLE_MODE.store(mode, std::sync::atomic::Ordering::SeqCst);
-    PASSWORD_CONSOLE.store(console, std::sync::atomic::Ordering::SeqCst);
-    if unsafe { SetConsoleCtrlHandler(Some(restore_password_console_on_signal), 1) } == 0 {
-        PASSWORD_CONSOLE.store(std::ptr::null_mut(), std::sync::atomic::Ordering::SeqCst);
-        return Err(CliError::new(
-            "TERMINAL_ERROR",
-            "无法安装密码输入的终端恢复处理器",
-            1,
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(unix)]
 unsafe extern "C" fn restore_password_terminal_on_signal(signal: libc::c_int) {
-    let descriptor = PASSWORD_TTY.load(std::sync::atomic::Ordering::Relaxed);
-    let settings = PASSWORD_SETTINGS.load(std::sync::atomic::Ordering::Relaxed);
+    let descriptor = PASSWORD_TTY.load(std::sync::atomic::Ordering::Acquire);
+    let settings = PASSWORD_SETTINGS.load(std::sync::atomic::Ordering::Acquire);
     if descriptor >= 0 && !settings.is_null() {
         unsafe {
             libc::tcsetattr(descriptor, libc::TCSAFLUSH, &*settings);
         }
     }
     unsafe { libc::_exit(128 + signal) }
-}
-
-#[cfg(unix)]
-fn install_password_terminal_signal_handlers() -> Result<(), CliError> {
-    unsafe {
-        let mut action = std::mem::zeroed::<libc::sigaction>();
-        action.sa_sigaction = restore_password_terminal_on_signal as *const () as usize;
-        action.sa_flags = 0;
-        libc::sigemptyset(&mut action.sa_mask);
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
-                return Err(CliError::new(
-                    "TERMINAL_ERROR",
-                    "无法安装密码输入的终端恢复处理器",
-                    1,
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 #[derive(Parser)]
@@ -244,7 +209,7 @@ enum WifiCommands {
     #[command(about = "添加 WiFi 规则")]
     Add {
         ssid: String,
-        #[arg(long, default_value_t = 10)]
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=99))]
         priority: u8,
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         auto_connect: bool,
@@ -261,7 +226,7 @@ enum WifiCommands {
     },
     #[command(about = "更新 WiFi 规则")]
     Update(WifiUpdate),
-    #[command(about = "连接到指定 WiFi 规则")]
+    #[command(about = "提交连接到指定 WiFi 规则的异步请求")]
     Connect { id: String },
     #[command(about = "移除 WiFi 规则")]
     Remove { id: String },
@@ -271,11 +236,12 @@ enum WifiCommands {
 #[command(group(clap::ArgGroup::new("password_change").args(["set_password", "clear_password"]).multiple(false)))]
 #[command(group(clap::ArgGroup::new("security_change").args(["security", "clear_security"]).multiple(false)))]
 #[command(group(clap::ArgGroup::new("bssid_change").args(["bssid", "clear_bssid"]).multiple(false)))]
+#[command(group(clap::ArgGroup::new("account_ids_change").args(["account_ids", "clear_account_ids"]).multiple(false)))]
 struct WifiUpdate {
     id: String,
     #[arg(long)]
     ssid: Option<String>,
-    #[arg(long)]
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=99))]
     priority: Option<u8>,
     #[arg(long, action = clap::ArgAction::Set)]
     auto_connect: Option<bool>,
@@ -283,7 +249,7 @@ struct WifiUpdate {
     requires_auth: Option<bool>,
     #[arg(long)]
     security: Option<String>,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "set_password")]
     clear_security: bool,
     #[arg(long)]
     bssid: Option<String>,
@@ -291,6 +257,8 @@ struct WifiUpdate {
     clear_bssid: bool,
     #[arg(long = "account-id", num_args = 1..)]
     account_ids: Option<Vec<String>>,
+    #[arg(long, help = "清空此规则关联的账号列表，回退使用当前默认账号")]
+    clear_account_ids: bool,
     #[arg(long, help = "交互输入新 WiFi 密码，替换已保存的密码")]
     set_password: bool,
     #[arg(long, help = "删除此规则已保存的 WiFi 密码")]
@@ -300,15 +268,15 @@ struct WifiUpdate {
 #[derive(Subcommand)]
 enum LogsCommands {
     #[command(about = "查询一页筛选后的日志")]
-    List(LogFilters),
+    List(LogsListArgs),
     #[command(about = "导出筛选后的日志；会替换上次导出文件")]
-    Export(LogFilters),
+    Export(LogsExportArgs),
     #[command(about = "清空日志历史")]
     Clear,
 }
 
 #[derive(Args, Clone)]
-struct LogFilters {
+struct LogFilterBase {
     #[arg(long)]
     level: Option<LogLevel>,
     #[arg(long)]
@@ -317,10 +285,22 @@ struct LogFilters {
     keyword: Option<String>,
     #[arg(long, value_parser = parse_duration)]
     since: Option<Duration>,
+}
+
+#[derive(Args, Clone)]
+struct LogsListArgs {
+    #[command(flatten)]
+    filter: LogFilterBase,
     #[arg(long)]
     cursor: Option<String>,
     #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u32).range(1..=200))]
     limit: u32,
+}
+
+#[derive(Args, Clone)]
+struct LogsExportArgs {
+    #[command(flatten)]
+    filter: LogFilterBase,
     #[arg(long, value_enum, default_value_t = LogFormat::Json)]
     format: LogFormat,
 }
@@ -403,6 +383,7 @@ enum SettingsCommands {
     Set { key: String, value: String },
 }
 
+#[derive(Debug)]
 struct CliError {
     code: &'static str,
     message: String,
@@ -426,18 +407,12 @@ impl CliError {
     }
 
     fn backend(error: &anyhow::Error) -> Self {
-        if error.chain().any(|cause| {
-            cause.downcast_ref::<io::Error>().is_some_and(|error| {
-                matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::TimedOut
-                )
-            })
-        }) {
+        if is_backend_unavailable(error) {
             Self::new("BACKEND_UNAVAILABLE", "NetMate 后台未运行", 3)
                 .hint("运行 `netmate-cli agent start` 后重试；启动可能触发自动连接")
+        } else if is_backend_timeout(error) {
+            Self::new("BACKEND_TIMEOUT", "等待 NetMate 后台响应超时", 6)
+                .hint("检查后台负载或网络连接后重试")
         } else {
             let text = error.to_string();
             let (code, hint) = if text.contains("配置已变化") {
@@ -446,7 +421,7 @@ impl CliError {
                 ("CREDENTIAL_STORE_ERROR", "检查系统凭据存储是否已解锁")
             } else if text.contains("日志已清空") {
                 ("LOG_CURSOR_EXPIRED", "移除 --cursor 并重新查询")
-            } else if text.contains("配置") {
+            } else if is_config_validation_error(&text) {
                 ("CONFIG_INVALID", "检查公开配置字段和值")
             } else {
                 ("BACKEND_ERROR", "读取诊断信息后重试")
@@ -454,6 +429,41 @@ impl CliError {
             Self::new(code, text, 6).hint(hint)
         }
     }
+}
+
+fn is_backend_unavailable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<io::Error>().is_some_and(|error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            )
+        })
+    })
+}
+
+fn is_backend_timeout(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
+    })
+}
+
+fn is_config_validation_error(text: &str) -> bool {
+    [
+        "配置",
+        "检测与恢复参数无效",
+        "认证服务器地址无效",
+        "当前账号不存在",
+        "密码值无效",
+        "密码操作无效",
+        "invalid type:",
+        "missing field",
+        "unknown variant",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 impl From<anyhow::Error> for CliError {
@@ -547,6 +557,7 @@ async fn dispatch(cli: &Cli) -> Result<Value, CliError> {
             AgentCommands::Stop => {
                 confirm(cli, "退出 NetMate 后台，停止自动认证和网络恢复")?;
                 request(IpcCommand::Quit).await?;
+                wait_for_agent_stop().await?;
                 Ok(json!({"running": false, "action": "stopped"}))
             }
         },
@@ -582,7 +593,7 @@ async fn dispatch(cli: &Cli) -> Result<Value, CliError> {
 async fn status() -> Result<Value, CliError> {
     match ipc::request(IpcCommand::Snapshot).await {
         Ok(snapshot) => Ok(json!({"running": true, "snapshot": snapshot})),
-        Err(_) if ipc::connect().await.is_err() => Ok(json!({
+        Err(error) if is_backend_unavailable(&error) => Ok(json!({
             "running": false,
             "hint": "运行 `netmate-cli agent start` 后重试；启动可能触发自动连接"
         })),
@@ -590,31 +601,49 @@ async fn status() -> Result<Value, CliError> {
     }
 }
 
-async fn doctor() -> Result<Value, CliError> {
-    let status = status().await?;
-    if !status["running"].as_bool().unwrap_or(false) {
-        return Ok(json!({
-            "healthy": false,
-            "checks": [{"name": "backend", "status": "error", "detail": "后台未运行"}],
-            "hint": status["hint"]
-        }));
-    }
-    let snapshot = status["snapshot"].clone();
-    let config = request(IpcCommand::Config).await?;
+fn best_matching_rule<'a>(rules: &'a [WifiRule], network: &Network) -> Option<&'a WifiRule> {
+    rules
+        .iter()
+        .filter(|rule| network.matches(rule))
+        .max_by_key(|rule| usize::from(rule.bssid.is_some()) + usize::from(rule.security.is_some()))
+}
+
+fn evaluate_doctor(snapshot: &Value, config: &Value) -> Value {
     let current_id = config["currentAccountId"].as_str();
-    let has_current = current_id.is_some_and(|id| {
-        config["accounts"]
-            .as_array()
-            .is_some_and(|accounts| accounts.iter().any(|account| account["id"] == id))
+    let accounts_slice = config["accounts"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let current_account = current_id.and_then(|id| {
+        accounts_slice
+            .iter()
+            .find(|account| account["id"].as_str() == Some(id))
     });
-    let rules = config["wifiRules"]
-        .as_array()
-        .map(Vec::len)
-        .unwrap_or_default();
-    let accounts = config["accounts"]
-        .as_array()
-        .map(Vec::len)
-        .unwrap_or_default();
+    let has_current = current_account.is_some();
+    let wifi_rules: Vec<WifiRule> =
+        serde_json::from_value(config["wifiRules"].clone()).unwrap_or_default();
+    let network: Network = serde_json::from_value(snapshot["network"].clone()).unwrap_or_default();
+    let matched_rule = best_matching_rule(&wifi_rules, &network);
+    let candidate_accounts: Vec<&Value> = matched_rule
+        .map(|rule| {
+            rule.linked_account_ids
+                .iter()
+                .filter_map(|id| {
+                    accounts_slice
+                        .iter()
+                        .find(|account| account["id"].as_str() == Some(id.as_str()))
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|linked| !linked.is_empty())
+        .unwrap_or_else(|| current_account.into_iter().collect());
+    let has_usable_account = !candidate_accounts.is_empty();
+    let usable_account_has_password = candidate_accounts
+        .iter()
+        .any(|account| account["hasPassword"].as_bool() == Some(true));
+    let rules = wifi_rules.len();
+    let accounts = accounts_slice.len();
+
     let mut checks = vec![json!({"name": "backend", "status": "ok", "detail": "后台正在运行"})];
     if snapshot["network"]["ipv4"].is_string() {
         checks.push(json!({"name": "network", "status": "ok", "detail": snapshot["network"]}));
@@ -630,24 +659,22 @@ async fn doctor() -> Result<Value, CliError> {
             json!({"name": "internet", "status": "warning", "detail": "后台未确认互联网可达"}),
         );
     }
-    let active_rule_has_account = config["wifiRules"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|rule| rule["ssid"] == snapshot["network"]["ssid"])
-        .and_then(|rule| rule["linkedAccountIds"].as_array())
-        .is_some_and(|linked| {
-            linked.iter().any(|id| {
-                config["accounts"]
-                    .as_array()
-                    .is_some_and(|accounts| accounts.iter().any(|account| account["id"] == *id))
-            })
-        });
-    if snapshot["requiresAuth"].as_bool() == Some(true) && !has_current && !active_rule_has_account
-    {
-        checks.push(json!({"name": "account", "status": "error", "detail": "当前网络需要认证，但未配置账号或 WiFi 规则"}));
+    if snapshot["requiresAuth"].as_bool() == Some(true) && !has_usable_account {
+        checks.push(json!({"name": "account", "status": "error", "detail": "当前网络需要认证，但未配置可用账号或 WiFi 规则"}));
+    } else if snapshot["requiresAuth"].as_bool() == Some(true) && !usable_account_has_password {
+        checks.push(json!({"name": "account", "status": "error", "detail": "当前网络需要认证，但可用账号尚未设置密码"}));
     } else {
-        checks.push(json!({"name": "configuration", "status": "ok", "detail": {"accountCount": accounts, "wifiRuleCount": rules, "currentAccountConfigured": has_current}}));
+        checks.push(json!({
+            "name": "configuration",
+            "status": "ok",
+            "detail": {
+                "accountCount": accounts,
+                "wifiRuleCount": rules,
+                "currentAccountConfigured": has_current,
+                "matchedRuleId": matched_rule.map(|rule| rule.id.as_str()),
+                "usableAccountHasPassword": usable_account_has_password
+            }
+        }));
     }
     if snapshot["paused"].as_bool() == Some(true) {
         checks.push(
@@ -655,14 +682,27 @@ async fn doctor() -> Result<Value, CliError> {
         );
     }
     if matches!(snapshot["phase"].as_str(), Some("failed" | "cooldown")) {
-        checks
-            .push(json!({"name": "recovery", "status": "warning", "detail": snapshot["message"]}));
+        checks.push(json!({"name": "recovery", "status": "error", "detail": snapshot["message"]}));
     }
     if snapshot["monitorDegraded"].as_bool() == Some(true) {
         checks.push(json!({"name": "network_monitor", "status": "warning", "detail": "系统网络事件监听降级，后台正在使用兜底检查"}));
     }
     let healthy = checks.iter().all(|check| check["status"] != "error");
-    Ok(json!({"healthy": healthy, "checks": checks, "snapshot": snapshot}))
+    json!({"healthy": healthy, "checks": checks, "snapshot": snapshot})
+}
+
+async fn doctor() -> Result<Value, CliError> {
+    let status = status().await?;
+    if !status["running"].as_bool().unwrap_or(false) {
+        return Ok(json!({
+            "healthy": false,
+            "checks": [{"name": "backend", "status": "error", "detail": "后台未运行"}],
+            "hint": status["hint"]
+        }));
+    }
+    let snapshot = status["snapshot"].clone();
+    let config = request(IpcCommand::Config).await?;
+    Ok(evaluate_doctor(&snapshot, &config))
 }
 
 async fn account_command(command: &AccountCommands, cli: &Cli) -> Result<Value, CliError> {
@@ -826,14 +866,29 @@ async fn wifi_command(command: &WifiCommands, cli: &Cli) -> Result<Value, CliErr
         WifiCommands::Update(update) => {
             confirm(
                 cli,
-                if update.clear_password || update.clear_security || update.clear_bssid {
-                    "修改 WiFi 规则并清除已保存的凭据或匹配条件"
+                if update.clear_password
+                    || update.clear_security
+                    || update.clear_bssid
+                    || update.clear_account_ids
+                {
+                    "修改 WiFi 规则并清除已保存的凭据、关联账号或匹配条件"
                 } else {
                     "修改可能影响自动连接、认证或网络选择的 WiFi 规则"
                 },
             )?;
             let mut config = request(IpcCommand::Config).await?;
-            find_by_id(&config, "wifiRules", &update.id)?;
+            let existing = find_by_id(&config, "wifiRules", &update.id)?;
+            if update.clear_security
+                && !update.clear_password
+                && existing["hasPassword"].as_bool() == Some(true)
+            {
+                return Err(CliError::new(
+                    "INVALID_ARGUMENT",
+                    "此规则已保存 WiFi 密码，不能在保留密码时清除安全类型",
+                    2,
+                )
+                .hint("如需转为开放网络，请同时添加 `--clear-password`"));
+            }
             let password = if update.set_password {
                 Some(read_password("新 WiFi 密码")?)
             } else {
@@ -867,7 +922,15 @@ async fn wifi_command(command: &WifiCommands, cli: &Cli) -> Result<Value, CliErr
             if let Some(value) = &update.account_ids {
                 rule["linkedAccountIds"] = json!(value);
             }
+            if update.clear_account_ids {
+                rule["linkedAccountIds"] = json!([]);
+            }
             if let Some(value) = password {
+                if rule["security"].is_null()
+                    || rule["security"].as_str().is_some_and(str::is_empty)
+                {
+                    rule["security"] = json!("WPA2");
+                }
                 rule["passwordEdit"] = json!({"action": "replace", "value": value});
             }
             if update.clear_password {
@@ -881,7 +944,12 @@ async fn wifi_command(command: &WifiCommands, cli: &Cli) -> Result<Value, CliErr
             let rule = find_by_id(&config, "wifiRules", id)?;
             let ssid = rule["ssid"].as_str().unwrap_or(id);
             request(IpcCommand::Connect { id: id.clone() }).await?;
-            Ok(json!({"connected": true, "ruleId": id, "ssid": ssid}))
+            Ok(json!({
+                "accepted": true,
+                "action": "connect_started",
+                "ruleId": id,
+                "ssid": ssid
+            }))
         }
         WifiCommands::Remove { id } => {
             confirm(cli, "移除此 WiFi 规则及其保存的系统凭据")?;
@@ -901,12 +969,12 @@ async fn wifi_command(command: &WifiCommands, cli: &Cli) -> Result<Value, CliErr
 
 async fn logs_command(command: &LogsCommands, cli: &Cli) -> Result<Value, CliError> {
     match command {
-        LogsCommands::List(filters) => request(IpcCommand::Logs(log_query(filters))).await,
-        LogsCommands::Export(filters) => {
+        LogsCommands::List(args) => request(IpcCommand::Logs(list_log_query(args))).await,
+        LogsCommands::Export(args) => {
             confirm(cli, "导出日志并替换旧日志导出文件")?;
             request(IpcCommand::ExportLogs {
-                query: log_query(filters),
-                format: filters.format.as_str().into(),
+                query: export_log_query(args),
+                format: args.format.as_str().into(),
             })
             .await
         }
@@ -937,6 +1005,48 @@ async fn update_command(command: &UpdateCommands, cli: &Cli) -> Result<Value, Cl
     }
 }
 
+fn normalize_setting_path(key: &str) -> Vec<String> {
+    let mut path = key
+        .trim_start_matches('.')
+        .split('.')
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if path.first().is_some_and(|root| root == "settings") {
+        path.remove(0);
+    }
+    path
+}
+
+fn apply_setting_value(target: &mut Value, value: Value, key: &str) -> Result<(), CliError> {
+    if let Value::Object(existing) = target {
+        let Value::Object(patch) = value else {
+            return Err(CliError::new(
+                "INVALID_SETTING",
+                format!("设置 `{key}` 必须是 JSON 对象"),
+                2,
+            ));
+        };
+        if patch.is_empty() {
+            return Err(CliError::new(
+                "INVALID_SETTING",
+                format!("设置 `{key}` 至少需要包含一个有效子字段"),
+                2,
+            ));
+        }
+        for field in patch.keys() {
+            if !existing.contains_key(field) {
+                return Err(invalid_path(&format!("{key}.{field}")));
+            }
+        }
+        for (field, field_value) in patch {
+            existing.insert(field, field_value);
+        }
+    } else {
+        *target = value;
+    }
+    Ok(())
+}
+
 async fn settings_command(command: &SettingsCommands, cli: &Cli) -> Result<Value, CliError> {
     match command {
         SettingsCommands::List => {
@@ -944,16 +1054,17 @@ async fn settings_command(command: &SettingsCommands, cli: &Cli) -> Result<Value
             Ok(config["settings"].clone())
         }
         SettingsCommands::Get { key } => {
+            let path = normalize_setting_path(key);
+            if path.is_empty() || path.iter().any(|part| part.is_empty()) {
+                return Err(invalid_path(key));
+            }
             let config = request(IpcCommand::Config).await?;
-            lookup_path(&config["settings"], key)
+            lookup_segments(&config["settings"], &path)
                 .cloned()
                 .ok_or_else(|| invalid_path(key))
         }
         SettingsCommands::Set { key, value } => {
-            let mut path = key.split('.').map(str::to_owned).collect::<Vec<_>>();
-            if path.first().is_some_and(|root| root == "settings") {
-                path.remove(0);
-            }
+            let path = normalize_setting_path(key);
             if path.is_empty()
                 || path.iter().any(|part| part.is_empty())
                 || path.iter().any(|part| {
@@ -965,6 +1076,7 @@ async fn settings_command(command: &SettingsCommands, cli: &Cli) -> Result<Value
             }
             if path.iter().any(|part| {
                 [
+                    "autoLaunch",
                     "enableHeartbeat",
                     "autoReconnect",
                     "startupAutoConnect",
@@ -972,13 +1084,16 @@ async fn settings_command(command: &SettingsCommands, cli: &Cli) -> Result<Value
                 ]
                 .contains(&part.as_str())
             }) {
-                confirm(cli, &format!("修改可能影响联网或自动恢复的设置 `{key}`"))?;
+                confirm(
+                    cli,
+                    &format!("修改可能影响开机自启、联网或自动恢复的设置 `{key}`"),
+                )?;
             }
             let value = serde_json::from_str(value).unwrap_or(Value::String(value.clone()));
             let mut config = request(IpcCommand::Config).await?;
             let target =
                 get_mut_path(&mut config["settings"], &path).ok_or_else(|| invalid_path(key))?;
-            *target = value;
+            apply_setting_value(target, value, key)?;
             save_config(config).await
         }
     }
@@ -1001,10 +1116,26 @@ async fn start_agent() -> Result<(), CliError> {
     start_agent_process(true).await
 }
 
+async fn wait_for_agent_stop() -> Result<(), CliError> {
+    for _ in 0..30 {
+        if ipc::connect().await.is_err() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(CliError::new(
+        "BACKEND_STOP_TIMEOUT",
+        "已发送退出请求，但 NetMate 后台尚未完全停止",
+        6,
+    )
+    .hint("稍后运行 `netmate-cli status --json` 确认后台状态"))
+}
+
 async fn start_agent_process(background: bool) -> Result<(), CliError> {
     let executable = std::env::current_exe()
         .map_err(anyhow::Error::from)
         .map_err(CliError::from)?;
+    let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
     let agent = executable.with_file_name(if cfg!(windows) {
         "netmate-agent.exe"
     } else {
@@ -1014,16 +1145,44 @@ async fn start_agent_process(background: bool) -> Result<(), CliError> {
     if background {
         command.arg("--background");
     }
-    command
+    #[cfg(unix)]
+    unsafe {
+        command.pre_exec(|| {
+            let _ = libc::setsid();
+            Ok(())
+        });
+    }
+    #[cfg(windows)]
+    {
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    let mut child = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .with_context(|| format!("无法启动 NetMate 后台：{}", agent.display()))
         .map_err(CliError::from)?;
     for _ in 0..60 {
         if ipc::connect().await.is_ok() {
             return Ok(());
+        }
+        if let Ok(Some(exit_status)) = child.try_wait() {
+            let mut detail = String::new();
+            if let Some(stderr) = child.stderr.take() {
+                let mut buffer = Vec::new();
+                let _ = stderr.take(4096).read_to_end(&mut buffer).await;
+                detail = String::from_utf8_lossy(&buffer).trim().to_owned();
+            }
+            let message = if detail.is_empty() {
+                format!("NetMate 后台提前退出（{exit_status}）")
+            } else {
+                format!("NetMate 后台启动失败：{detail}")
+            };
+            return Err(CliError::new("BACKEND_START_FAILED", message, 3)
+                .hint("检查系统凭据存储、配置文件和 NetMate 日志"));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1037,13 +1196,13 @@ fn confirm(cli: &Cli, action: &str) -> Result<(), CliError> {
     if cli.yes {
         return Ok(());
     }
-    if !io::stdin().is_terminal() {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(
             CliError::new("CONFIRMATION_REQUIRED", format!("需要确认：{action}"), 4)
                 .hint("先向用户说明影响并取得确认，再添加 `--yes` 执行"),
         );
     }
-    eprint!("{}。继续？[y/N] ", sanitize_terminal(action));
+    eprint!("{}。继续？[y/N] ", sanitize_inline(action));
     io::stderr()
         .flush()
         .map_err(anyhow::Error::from)
@@ -1064,6 +1223,13 @@ fn read_password(label: &str) -> Result<String, CliError> {
     #[cfg(unix)]
     {
         use std::{fs::OpenOptions, os::fd::AsRawFd};
+        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            return Err(CliError::new(
+                "INTERACTIVE_TTY_REQUIRED",
+                "密码必须在本机交互终端输入",
+                4,
+            ));
+        }
         let mut terminal = OpenOptions::new()
             .read(true)
             .write(true)
@@ -1080,10 +1246,60 @@ fn read_password(label: &str) -> Result<String, CliError> {
                 4,
             ));
         }
+        struct RestoreTerminal {
+            descriptor: std::os::fd::RawFd,
+            settings: libc::termios,
+            echo_disabled: bool,
+            previous_actions: Vec<(libc::c_int, libc::sigaction)>,
+        }
+        impl Drop for RestoreTerminal {
+            fn drop(&mut self) {
+                if self.echo_disabled {
+                    unsafe {
+                        libc::tcsetattr(self.descriptor, libc::TCSAFLUSH, &self.settings);
+                    }
+                }
+                for (signal, previous) in &self.previous_actions {
+                    unsafe {
+                        libc::sigaction(*signal, previous, std::ptr::null_mut());
+                    }
+                }
+                PASSWORD_TTY.store(-1, std::sync::atomic::Ordering::Release);
+                let settings = PASSWORD_SETTINGS
+                    .swap(std::ptr::null_mut(), std::sync::atomic::Ordering::AcqRel);
+                if !settings.is_null() {
+                    unsafe {
+                        drop(Box::from_raw(settings));
+                    }
+                }
+            }
+        }
         let settings = Box::into_raw(Box::new(original));
-        PASSWORD_SETTINGS.store(settings, std::sync::atomic::Ordering::SeqCst);
-        PASSWORD_TTY.store(descriptor, std::sync::atomic::Ordering::SeqCst);
-        install_password_terminal_signal_handlers()?;
+        PASSWORD_SETTINGS.store(settings, std::sync::atomic::Ordering::Release);
+        PASSWORD_TTY.store(descriptor, std::sync::atomic::Ordering::Release);
+        let mut restore = RestoreTerminal {
+            descriptor,
+            settings: original,
+            echo_disabled: false,
+            previous_actions: Vec::with_capacity(PASSWORD_SIGNALS.len()),
+        };
+        unsafe {
+            let mut action = std::mem::zeroed::<libc::sigaction>();
+            action.sa_sigaction = restore_password_terminal_on_signal as *const () as usize;
+            action.sa_flags = 0;
+            libc::sigemptyset(&mut action.sa_mask);
+            for signal in PASSWORD_SIGNALS {
+                let mut previous = std::mem::zeroed::<libc::sigaction>();
+                if libc::sigaction(signal, &action, &mut previous) != 0 {
+                    return Err(CliError::new(
+                        "TERMINAL_ERROR",
+                        "无法安装密码输入的终端恢复处理器",
+                        1,
+                    ));
+                }
+                restore.previous_actions.push((signal, previous));
+            }
+        }
         let mut hidden = original;
         hidden.c_lflag &= !libc::ECHO;
         if unsafe { libc::tcsetattr(descriptor, libc::TCSAFLUSH, &hidden) } != 0 {
@@ -1093,29 +1309,7 @@ fn read_password(label: &str) -> Result<String, CliError> {
                 4,
             ));
         }
-        struct RestoreTerminal {
-            descriptor: std::os::fd::RawFd,
-            settings: libc::termios,
-        }
-        impl Drop for RestoreTerminal {
-            fn drop(&mut self) {
-                unsafe {
-                    libc::tcsetattr(self.descriptor, libc::TCSAFLUSH, &self.settings);
-                }
-                PASSWORD_TTY.store(-1, std::sync::atomic::Ordering::SeqCst);
-                let settings = PASSWORD_SETTINGS
-                    .swap(std::ptr::null_mut(), std::sync::atomic::Ordering::SeqCst);
-                if !settings.is_null() {
-                    unsafe {
-                        drop(Box::from_raw(settings));
-                    }
-                }
-            }
-        }
-        let restore = RestoreTerminal {
-            descriptor,
-            settings: original,
-        };
+        restore.echo_disabled = true;
         write!(terminal, "{label}: ")
             .and_then(|_| terminal.flush())
             .map_err(anyhow::Error::from)
@@ -1142,38 +1336,71 @@ fn read_password(label: &str) -> Result<String, CliError> {
     }
     #[cfg(windows)]
     {
-        let handle = unsafe { GetStdHandle(-10) };
-        let mut original = 0;
-        if handle.is_null() || unsafe { GetConsoleMode(handle, &mut original) } == 0 {
+        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Err(CliError::new(
                 "INTERACTIVE_TTY_REQUIRED",
                 "密码必须在本机交互终端输入",
                 4,
             ));
         }
-        install_password_console_signal_handler(handle, original)?;
-        if unsafe { SetConsoleMode(handle, original & !0x0004) } == 0 {
-            unsafe {
-                SetConsoleCtrlHandler(Some(restore_password_console_on_signal), 0);
+        let handle = unsafe { GetStdHandle(-10) };
+        let invalid_handle = (-1isize) as *mut std::ffi::c_void;
+        let mut original = 0;
+        if handle.is_null()
+            || handle == invalid_handle
+            || unsafe { GetConsoleMode(handle, &mut original) } == 0
+        {
+            return Err(CliError::new(
+                "INTERACTIVE_TTY_REQUIRED",
+                "密码必须在本机交互终端输入",
+                4,
+            ));
+        }
+        struct RestoreConsole {
+            handle: *mut std::ffi::c_void,
+            original: u32,
+            handler_installed: bool,
+            echo_disabled: bool,
+        }
+        impl Drop for RestoreConsole {
+            fn drop(&mut self) {
+                if self.echo_disabled {
+                    unsafe {
+                        SetConsoleMode(self.handle, self.original);
+                    }
+                }
+                if self.handler_installed {
+                    unsafe {
+                        SetConsoleCtrlHandler(Some(restore_password_console_on_signal), 0);
+                    }
+                }
+                PASSWORD_CONSOLE.store(std::ptr::null_mut(), std::sync::atomic::Ordering::Release);
             }
-            PASSWORD_CONSOLE.store(std::ptr::null_mut(), std::sync::atomic::Ordering::SeqCst);
+        }
+        PASSWORD_CONSOLE_MODE.store(original, std::sync::atomic::Ordering::Release);
+        PASSWORD_CONSOLE.store(handle, std::sync::atomic::Ordering::Release);
+        let mut restore = RestoreConsole {
+            handle,
+            original,
+            handler_installed: false,
+            echo_disabled: false,
+        };
+        if unsafe { SetConsoleCtrlHandler(Some(restore_password_console_on_signal), 1) } == 0 {
+            return Err(CliError::new(
+                "TERMINAL_ERROR",
+                "无法安装密码输入的终端恢复处理器",
+                1,
+            ));
+        }
+        restore.handler_installed = true;
+        if unsafe { SetConsoleMode(handle, original & !0x0004) } == 0 {
             return Err(CliError::new(
                 "INTERACTIVE_TTY_REQUIRED",
                 "无法关闭控制台密码回显",
                 4,
             ));
         }
-        struct RestoreConsole(*mut std::ffi::c_void, u32);
-        impl Drop for RestoreConsole {
-            fn drop(&mut self) {
-                unsafe {
-                    SetConsoleMode(self.0, self.1);
-                    SetConsoleCtrlHandler(Some(restore_password_console_on_signal), 0);
-                }
-                PASSWORD_CONSOLE.store(std::ptr::null_mut(), std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        let restore = RestoreConsole(handle, original);
+        restore.echo_disabled = true;
         eprint!("{label}: ");
         io::stderr()
             .flush()
@@ -1196,23 +1423,34 @@ fn read_password(label: &str) -> Result<String, CliError> {
     }
 }
 
-fn log_query(filters: &LogFilters) -> LogQuery {
+fn base_log_query(filter: &LogFilterBase) -> LogQuery {
     let now = netmate_ipc::now();
     LogQuery {
-        cursor: filters.cursor.clone(),
-        limit: filters.limit,
-        level: filters
+        cursor: None,
+        limit: 200,
+        level: filter
             .level
             .map(LogLevel::as_str)
             .unwrap_or_default()
             .into(),
-        source: filters.source.clone().unwrap_or_default(),
-        keyword: filters.keyword.clone().unwrap_or_default(),
-        start_time: filters
+        source: filter.source.clone().unwrap_or_default(),
+        keyword: filter.keyword.clone().unwrap_or_default(),
+        start_time: filter
             .since
             .map(|since| now.saturating_sub(since.as_millis().min(u64::MAX as u128) as u64)),
         end_time: None,
     }
+}
+
+fn list_log_query(args: &LogsListArgs) -> LogQuery {
+    let mut query = base_log_query(&args.filter);
+    query.cursor = args.cursor.clone();
+    query.limit = args.limit;
+    query
+}
+
+fn export_log_query(args: &LogsExportArgs) -> LogQuery {
+    base_log_query(&args.filter)
 }
 
 fn parse_duration(value: &str) -> Result<Duration, String> {
@@ -1280,15 +1518,24 @@ fn find_by_id_mut<'a>(
 }
 
 fn lookup_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
-    path.trim_start_matches('.')
+    let segments = path
+        .trim_start_matches('.')
         .split('.')
         .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    lookup_segments(value, &segments)
+}
+
+fn lookup_segments<'a>(value: &'a Value, segments: &[String]) -> Option<&'a Value> {
+    segments
+        .iter()
         .try_fold(value, |current, part| match current {
             Value::Array(items) => part
                 .parse::<usize>()
                 .ok()
                 .and_then(|index| items.get(index)),
-            _ => current.get(part),
+            _ => current.get(part.as_str()),
         })
 }
 
@@ -1363,13 +1610,54 @@ fn sanitize_terminal(value: &str) -> String {
     value
         .chars()
         .map(|character| {
+            if character == '\n' || character == '\t' || !character.is_control() {
+                character
+            } else {
+                '\u{fffd}'
+            }
+        })
+        .collect()
+}
+
+fn sanitize_inline(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
             if character.is_control() {
-                '�'
+                '\u{fffd}'
             } else {
                 character
             }
         })
         .collect()
+}
+
+fn format_doctor_text(value: &Value) -> String {
+    let checks = value["checks"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let has_warning = checks.iter().any(|check| check["status"] == "warning");
+    let header = if value["healthy"] == true {
+        if has_warning {
+            "诊断：基本正常（存在警告）"
+        } else {
+            "诊断：正常"
+        }
+    } else {
+        "诊断：发现需检查的问题"
+    };
+    let mut lines = vec![header.to_owned()];
+    for check in checks {
+        let status = check["status"].as_str().unwrap_or("unknown");
+        let name = check["name"].as_str().unwrap_or("unknown");
+        let detail = match &check["detail"] {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string(other).unwrap_or_else(|_| other.to_string()),
+        };
+        lines.push(format!("- [{status}] {name}: {detail}"));
+    }
+    if let Some(hint) = value["hint"].as_str() {
+        lines.push(format!("提示：{hint}"));
+    }
+    lines.join("\n")
 }
 
 fn text_result(command: Option<&Commands>, value: &Value) -> String {
@@ -1394,14 +1682,7 @@ fn text_result(command: Option<&Commands>, value: &Value) -> String {
                 }
             )
         }
-        Some(Commands::Doctor) => format!(
-            "诊断：{}",
-            if value["healthy"] == true {
-                "已完成"
-            } else {
-                "发现需检查的问题"
-            }
-        ),
+        Some(Commands::Doctor) => format_doctor_text(value),
         Some(Commands::Logs {
             command: LogsCommands::List(_),
         }) => {
@@ -1448,18 +1729,23 @@ fn text_result(command: Option<&Commands>, value: &Value) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n"),
+        Some(Commands::Wifi {
+            command: WifiCommands::Connect { .. },
+        }) => format!(
+            "已提交连接到 WiFi 规则 {} ({}) 的请求；请通过 `netmate-cli status` 查看连接结果",
+            value["ruleId"].as_str().unwrap_or(""),
+            value["ssid"].as_str().unwrap_or("")
+        ),
         _ if value["accounts"].is_array() && value["wifiRules"].is_array() => {
             format!("配置已保存（版本 {}）", value["revision"])
         }
         _ if value["opened"] == true => "已打开 NetMate 界面".into(),
-        _ if value["action"].is_string() => format!(
-            "后台{}",
-            if value["running"] == true {
-                "已启动"
-            } else {
-                "已停止"
-            }
-        ),
+        _ if value["action"].is_string() => match value["action"].as_str() {
+            Some("already_running") => "后台已在运行".into(),
+            Some("started") => "后台已启动".into(),
+            Some("stopped") => "后台已停止".into(),
+            _ => serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
+        },
         _ if value["path"].is_string() => {
             format!("已导出到 {}", value["path"].as_str().unwrap_or(""))
         }
@@ -1528,5 +1814,151 @@ mod tests {
             lookup_path(&account, "accounts.0.username").and_then(Value::as_str),
             Some("student")
         );
+    }
+
+    #[test]
+    fn terminal_sanitization_preserves_newlines_and_escapes_control_sequences() {
+        let text = "line1\n\tline2\x1b[31mred\r";
+        assert_eq!(
+            sanitize_terminal(text),
+            "line1\n\tline2\u{fffd}[31mred\u{fffd}"
+        );
+        assert_eq!(sanitize_inline("a\nb\x1b"), "a\u{fffd}b\u{fffd}");
+    }
+
+    #[test]
+    fn logs_list_and_export_expose_only_effective_options() {
+        assert!(Cli::try_parse_from(["netmate-cli", "logs", "list", "--format", "text"]).is_err());
+        assert!(Cli::try_parse_from(["netmate-cli", "logs", "export", "--limit", "10"]).is_err());
+        assert!(Cli::try_parse_from(["netmate-cli", "logs", "export", "--cursor", "abc"]).is_err());
+        assert!(Cli::try_parse_from(["netmate-cli", "logs", "list", "--limit", "10"]).is_ok());
+        assert!(Cli::try_parse_from(["netmate-cli", "logs", "export", "--format", "text"]).is_ok());
+    }
+
+    #[test]
+    fn wifi_cli_validates_priority_clear_account_ids_and_security_password_conflicts() {
+        assert!(
+            Cli::try_parse_from(["netmate-cli", "wifi", "add", "TUST", "--priority", "0"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["netmate-cli", "wifi", "add", "TUST", "--priority", "100"])
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["netmate-cli", "wifi", "update", "w1", "--clear-account-ids"])
+                .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "netmate-cli",
+                "wifi",
+                "update",
+                "w1",
+                "--clear-account-ids",
+                "--account-id",
+                "a1"
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "netmate-cli",
+                "wifi",
+                "update",
+                "w1",
+                "--set-password",
+                "--clear-security"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn settings_path_normalization_and_object_merge_protect_nested_fields() {
+        assert_eq!(
+            normalize_setting_path("settings.heartbeatIntervalSeconds"),
+            vec!["heartbeatIntervalSeconds"]
+        );
+        assert_eq!(
+            normalize_setting_path("notificationSettings.wifiDisconnected"),
+            vec!["notificationSettings", "wifiDisconnected"]
+        );
+        let mut target = json!({"wifiDisconnected": true, "reconnectFailed": true});
+        apply_setting_value(
+            &mut target,
+            json!({"wifiDisconnected": false}),
+            "notificationSettings",
+        )
+        .unwrap();
+        assert_eq!(target["wifiDisconnected"], json!(false));
+        assert_eq!(target["reconnectFailed"], json!(true));
+        assert!(
+            apply_setting_value(
+                &mut target,
+                json!({"unknownField": false}),
+                "notificationSettings"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn doctor_checks_specific_rule_password_presence_and_failed_phase() {
+        let snapshot = json!({
+            "phase": "failed",
+            "message": "认证失败",
+            "requiresAuth": true,
+            "internetReachable": false,
+            "network": {
+                "ssid": "TUST",
+                "bssid": "AA:BB:CC:DD:EE:FF",
+                "security": "WPA2",
+                "ipv4": "10.1.2.3"
+            }
+        });
+        let config = json!({
+            "currentAccountId": "a1",
+            "accounts": [
+                {"id": "a1", "hasPassword": true},
+                {"id": "a2", "hasPassword": false}
+            ],
+            "wifiRules": [
+                {"id": "generic", "ssid": "TUST", "linkedAccountIds": ["a1"]},
+                {"id": "specific", "ssid": "TUST", "bssid": "aa:bb:cc:dd:ee:ff", "linkedAccountIds": ["a2"]}
+            ]
+        });
+        let report = evaluate_doctor(&snapshot, &config);
+        assert_eq!(report["healthy"], json!(false));
+        let checks = report["checks"].as_array().unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c["name"] == "account" && c["status"] == "error")
+        );
+        assert!(
+            checks
+                .iter()
+                .any(|c| c["name"] == "recovery" && c["status"] == "error")
+        );
+        let rendered = format_doctor_text(&report);
+        assert!(rendered.contains("[error] account:"));
+        assert!(rendered.contains("[error] recovery:"));
+    }
+
+    #[test]
+    fn backend_error_classification_distinguishes_timeout_and_validation() {
+        let timeout_err: anyhow::Error = io::Error::new(io::ErrorKind::TimedOut, "timeout").into();
+        assert!(!is_backend_unavailable(&timeout_err));
+        assert_eq!(CliError::backend(&timeout_err).code, "BACKEND_TIMEOUT");
+
+        for msg in [
+            "检测与恢复参数无效",
+            "认证服务器地址无效",
+            "当前账号不存在",
+            "invalid type: string \"abc\", expected u64",
+        ] {
+            let err = anyhow::anyhow!(msg);
+            assert_eq!(CliError::backend(&err).code, "CONFIG_INVALID");
+        }
     }
 }

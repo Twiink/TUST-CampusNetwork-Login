@@ -35,6 +35,10 @@ def main():
         if not {"status", "doctor", "account", "wifi", "logs", "agent", "update"}.issubset(commands):
             raise AssertionError(f"CLI command missing from schema: {commands}")
 
+        schema_text = run("schema")
+        if schema_text.returncode or "\ufffd" in schema_text.stdout or schema_text.stdout.count("\n") < 10:
+            raise AssertionError("CLI text output corrupted newlines or emitted replacement characters")
+
         status = run("status", "--json")
         if status.returncode or json.loads(status.stdout)["data"]["running"]:
             raise AssertionError("offline status did not report a stopped agent")
@@ -46,11 +50,12 @@ def main():
         if error["error"]["code"] != "CONFIRMATION_REQUIRED":
             raise AssertionError(f"unexpected confirmation error: {error}")
 
-        network_setting = run("settings", "set", "autoReconnect", "false", "--json")
-        if network_setting.returncode != 4:
-            raise AssertionError(f"network setting was not protected: {network_setting.stderr}")
-        if json.loads(network_setting.stderr)["error"]["code"] != "CONFIRMATION_REQUIRED":
-            raise AssertionError("network setting returned the wrong confirmation error")
+        for guarded_setting in ("autoReconnect", "autoLaunch"):
+            guarded = run("settings", "set", guarded_setting, "false", "--json")
+            if guarded.returncode != 4:
+                raise AssertionError(f"setting {guarded_setting} was not protected: {guarded.stderr}")
+            if json.loads(guarded.stderr)["error"]["code"] != "CONFIRMATION_REQUIRED":
+                raise AssertionError(f"setting {guarded_setting} returned the wrong confirmation error")
 
         prompt_result = run("account", "add", "--username", "student", "--json")
         if prompt_result.returncode != 3:

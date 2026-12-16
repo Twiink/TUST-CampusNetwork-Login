@@ -288,7 +288,7 @@ netmate-cli agent start --yes
 
 非交互自动化须在得到用户确认后再附加 `--yes`；示例中的 `agent start --yes` 仅用于确认过后台启动副作用的任务。
 
-高影响操作在交互终端要求确认；无交互模式须显式传 `--yes`，返回错误也提供稳定的 `error.code` 与说明。AI 应先向用户说明日志清理、账号/规则删除、WiFi 连接、认证和后台启停、安装更新的影响，再执行已获确认的命令。CLI 不接受命令行明文密码，`account add`、`account update --set-password`、`wifi add --set-password` 和 `wifi update --set-password` 仅从用户本机终端无回显读取。AI 不读取或转发密码。可选的 AI 使用指引随包安装为 `skills/netmate-cli/SKILL.md`；源码仓库版本见 `skills/netmate-cli/SKILL.md`。
+高影响操作在交互终端要求确认；无交互模式须显式传 `--yes`，返回错误也提供稳定的 `error.code` 与说明。AI 应先向用户说明日志清理、账号/规则删除、WiFi 连接、认证、开机自启与后台启停、安装更新的影响，再执行已获确认的命令。CLI 不接受命令行明文密码，`account add`、`account update --set-password`、`wifi add --set-password` 和 `wifi update --set-password` 仅从用户本机终端无回显读取。AI 不读取或转发密码。可选的 AI 使用指引随包安装位置为：Linux `/usr/share/doc/netmate-native/skills/netmate-cli/SKILL.md`，Windows `%LOCALAPPDATA%\Programs\NetMate\skills\netmate-cli\SKILL.md`，macOS `/Applications/NetMate.app/Contents/Resources/skills/netmate-cli/SKILL.md`；源码仓库版本见 `skills/netmate-cli/SKILL.md`。
 
 ## 配置、凭据与日志
 

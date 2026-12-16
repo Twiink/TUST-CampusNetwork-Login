@@ -147,7 +147,7 @@ def main():
                     f'%description\nNetMate native desktop application.\n\n'
                     f'%install\nmkdir -p %{{buildroot}}/usr\ncp -a "{stage}/usr/." %{{buildroot}}/usr/\n\n'
                     f'%preun\npkill -x netmate-ui 2>/dev/null || true\npkill -x netmate-agent 2>/dev/null || true\n\n'
-                    f'%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/bin/netmate-agent\n/usr/bin/netmate-cli\n/usr/share/doc/netmate-native/skills/netmate-cli/SKILL.md\n/usr/share/applications/com.netmate.native.ui.desktop\n'
+                    f'%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/bin/netmate-agent\n/usr/bin/netmate-cli\n/usr/share/doc/netmate-native\n/usr/share/applications/com.netmate.native.ui.desktop\n'
                 )
                 run('rpmbuild', '--define', f'_topdir {top}', '-bb', spec)
                 for file in (top / 'RPMS').rglob('*.rpm'):
@@ -178,6 +178,7 @@ IfFileExists "$INSTDIR\\netmate-agent.exe" 0 +3
   Sleep 800
 nsExec::ExecToLog 'taskkill /F /IM netmate-ui.exe'
 nsExec::ExecToLog 'taskkill /F /IM netmate-agent.exe'
+nsExec::ExecToLog 'taskkill /F /IM netmate-cli.exe'
 Sleep 300
 SetOutPath "$INSTDIR"
 File "{stage / 'netmate-agent.exe'}"
@@ -201,6 +202,7 @@ IfFileExists "$INSTDIR\\netmate-agent.exe" 0 +3
   Sleep 800
 nsExec::ExecToLog 'taskkill /F /IM netmate-ui.exe'
 nsExec::ExecToLog 'taskkill /F /IM netmate-agent.exe'
+nsExec::ExecToLog 'taskkill /F /IM netmate-cli.exe'
 Sleep 300
 Delete "$SMPROGRAMS\\NetMate.lnk"
 DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "NetMateNative"

@@ -26,7 +26,8 @@ Use `netmate-cli` only on the user's Windows, macOS, or Linux desktop where NetM
 
 ## Configuration and credentials
 
-- Manage public account and WiFi fields through `account` and `wifi` commands. Use `settings set <key> <JSON-value>` to change a validated public setting.
+- Manage public account and WiFi fields through `account` and `wifi` commands. Use `settings set <key> <JSON-value>` to change a validated public setting. To unbind linked accounts from a WiFi rule so it falls back to the current account, pass `--clear-account-ids` to `wifi update`.
+- Changing `autoLaunch` modifies the operating system's login autostart registration, and changing heartbeat/reconnect settings affects network recovery; obtain user confirmation before passing `--yes`.
 - IDs are stable references. List accounts or WiFi rules first when the correct ID is unknown.
 - Passwords are never CLI arguments, environment variables, JSON output, or AI input. Account and WiFi password prompts read locally from the user's terminal with echo disabled. Only invoke `--set-password` or `wifi add --set-password` when the user is present and can enter the credential themselves.
 - Do not invoke credential prompts from an unattended or noninteractive session. Never provide or infer a password for the user.
@@ -37,7 +38,7 @@ Use `netmate-cli` only on the user's Windows, macOS, or Linux desktop where NetM
 
 ## Network and updates
 
-- `login`, `logout`, `retry`, and `wifi connect` can start authentication, pause future authentication, or change the active network. Explain the likely impact, obtain confirmation, and only then pass `--yes`.
+- `login`, `logout`, `retry`, and `wifi connect` can start authentication, pause future authentication, or change the active network. Explain the likely impact, obtain confirmation, and only then pass `--yes`. `login`, `retry`, and `wifi connect` submit asynchronous backend actions (`wifi connect` returns `accepted: true`, `action: "connect_started"`), so follow up with `netmate-cli status --json` or `doctor --json` to verify the outcome.
 - `agent stop` stops background authentication and recovery. `update install` starts the platform installer and may close or replace the application. `ui open` while the background is stopped starts the background and can trigger startup WiFi handling. Explain the effect and obtain confirmation immediately before passing `--yes` to these actions.
 - Use `update check`, `update status`, and `update download` to inspect and retrieve an available signed update. Install only the update the user requested.
 - `agent start` and `ui open` are separate actions. Starting the background does not open the graphical interface. `ui open` starts the application normally when the background is stopped.

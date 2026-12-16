@@ -12,5 +12,7 @@ anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 netmate-ipc = { path = "../../packages/netmate-ipc" }
 serde_json = "1"
+tokio = { version = "1", features = ["io-util", "net", "process", "rt", "time"] }
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "time"] }

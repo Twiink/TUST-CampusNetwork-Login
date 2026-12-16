@@ -105,7 +105,7 @@ jobs:
         with:
           python-version: '3.13'
       - run: cargo clippy --locked -p netmate-ipc -p netmate-core -p netmate-platform -p netmate-agent -p netmate-cli -p netmate-ui --target ${{ matrix.target }} -- -D warnings
-      - run: cargo test --locked -p netmate-ipc -p netmate-core -p netmate-platform --target ${{ matrix.target }}
+      - run: cargo test --locked -p netmate-ipc -p netmate-core -p netmate-platform -p netmate-cli --target ${{ matrix.target }}
       - run: cargo build --locked --release -p netmate-agent -p netmate-cli -p netmate-ui --target ${{ matrix.target }}
       - name: Verify standalone Windows binaries
         run: |
@@ -144,7 +144,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked -p netmate-ipc -p netmate-core -p netmate-platform -p netmate-agent -p netmate-cli -- -D warnings
-      - run: cargo test --locked -p netmate-ipc -p netmate-core -p netmate-platform
+      - run: cargo test --locked -p netmate-ipc -p netmate-core -p netmate-platform -p netmate-cli
       - run: cargo build --locked --release -p netmate-agent -p netmate-cli
       - run: python3 tools/native/smoke_cli.py target/release/netmate-cli
       - run: swift build -c release -Xswiftc -Osize

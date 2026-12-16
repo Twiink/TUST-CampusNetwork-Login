@@ -49,6 +49,12 @@ def main():
                 updated=cli_request('settings','set','heartbeatIntervalSeconds','45')
                 assert updated['settings']['heartbeatIntervalSeconds']==45
                 assert cli_request('settings','get','heartbeatIntervalSeconds')==45
+                assert cli_request('settings','get','settings.heartbeatIntervalSeconds')==45
+                merged=cli_request('settings','set','notificationSettings','{"wifiDisconnected":false}')
+                assert merged['settings']['notificationSettings']['wifiDisconnected'] is False
+                assert merged['settings']['notificationSettings']['reconnectFailed'] is True
+                invalid_setting=subprocess.run([str(cli_binary),'settings','set','heartbeatIntervalSeconds','9999','--json'],env=env,capture_output=True,text=True,timeout=20)
+                assert invalid_setting.returncode==6 and json.loads(invalid_setting.stderr)['error']['code']=='CONFIG_INVALID'
                 stale=subprocess.run([binary,'--request',json.dumps({'op':'save_config','args':old})],env=env,capture_output=True)
                 assert stale.returncode!=0,'stale configuration was accepted'
                 account_config=request('config')
@@ -61,11 +67,14 @@ def main():
                 assert cli_request('account','list')['accounts'][0]['name']=='Updated smoke account'
                 cli_request('account','use','cli-smoke-account','--yes')
                 assert isinstance(request('scan'),list)
-                cli_request('wifi','add','Test WiFi','--requires-auth','false','--auto-connect','false')
+                cli_request('wifi','add','Test WiFi','--requires-auth','false','--auto-connect','false','--account-id','cli-smoke-account')
                 rule=cli_request('wifi','list')['rules'][0]
-                assert rule['ssid']=='Test WiFi'
-                cli_request('wifi','update',rule['id'],'--priority','5','--yes')
-                assert cli_request('wifi','list')['rules'][0]['priority']==5
+                assert rule['ssid']=='Test WiFi' and rule['linkedAccountIds']==['cli-smoke-account']
+                cli_request('wifi','update',rule['id'],'--priority','5','--clear-account-ids','--yes')
+                updated_rule=cli_request('wifi','list')['rules'][0]
+                assert updated_rule['priority']==5 and updated_rule['linkedAccountIds']==[]
+                connect_reply=cli_request('wifi','connect',rule['id'],'--yes')
+                assert connect_reply['accepted'] is True and connect_reply['action']=='connect_started' and 'connected' not in connect_reply
                 cli_request('wifi','remove',rule['id'],'--yes')
                 cli_request('account','remove','cli-smoke-account','--yes')
                 assert cli_request('account','list')['accounts']==[]
@@ -81,8 +90,8 @@ def main():
                 cli_request('logs','clear','--yes')
                 assert request('logs',{})['generation']>page['generation']
                 cli_request('agent','stop','--yes')
-                agent.wait(timeout=10);assert agent.returncode==0
                 assert cli_request('status')['running'] is False
+                agent.wait(timeout=10);assert agent.returncode==0
             finally:
                 if agent.poll()is None:
                     agent.terminate();agent.wait(timeout=10)
