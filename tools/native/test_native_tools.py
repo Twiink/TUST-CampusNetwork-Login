@@ -18,6 +18,7 @@ if str(TOOLS_DIR) not in sys.path:
 import check_budget  # noqa: E402
 import check_windows_imports  # noqa: E402
 import package  # noqa: E402
+import startup  # noqa: E402
 import startup_android  # noqa: E402
 
 HAS_CRYPTO = importlib.util.find_spec('cryptography') is not None
@@ -328,6 +329,41 @@ class AndroidStartupSamplingTests(unittest.TestCase):
         self.assertFalse(startup_android.evaluate_startup([1100] * 28 + [2050, 2100], emulator=True)[2])
         # Real device passes at P95 <= 1500 ms
         self.assertTrue(startup_android.evaluate_startup([1100] * 28 + [1500, 1520], emulator=False)[2])
+
+
+@unittest.skipIf(os.name == 'nt', 'POSIX process group signaling test')
+class DesktopStartupStopTests(unittest.TestCase):
+    def test_stop_treats_macos_eperm_on_killpg_probe_as_exited(self):
+        calls = []
+
+        class FakeProcess:
+            pid = 424242
+
+            def wait(self, timeout=None):
+                calls.append(('wait', timeout))
+                return 0
+
+        original_killpg = startup.os.killpg
+
+        def fake_killpg(pgid, sig):
+            calls.append(('killpg', pgid, sig))
+            if sig == 0:
+                raise PermissionError(1, 'Operation not permitted')
+
+        startup.os.killpg = fake_killpg
+        try:
+            startup.stop(FakeProcess())
+        finally:
+            startup.os.killpg = original_killpg
+
+        self.assertEqual(
+            calls,
+            [
+                ('killpg', 424242, startup.signal.SIGTERM),
+                ('wait', 5),
+                ('killpg', 424242, 0),
+            ],
+        )
 
 
 if __name__ == '__main__':

@@ -28,24 +28,25 @@ def stop(process):
             process.wait()
         return
     try:os.killpg(process.pid,signal.SIGTERM)
-    except ProcessLookupError:pass
+    except (ProcessLookupError,PermissionError):pass
     try:process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         try:os.killpg(process.pid,signal.SIGKILL)
-        except ProcessLookupError:pass
+        except (ProcessLookupError,PermissionError):pass
         process.wait()
     # 等待同进程组内 UI / 宿主子进程彻底退出，避免上一轮残余进程与下一轮采样争抢资源。
+    # macOS 上进程组头进程被 wait 回收后，killpg(..., 0) 可能返回 EPERM（PermissionError）。
     deadline=time.monotonic()+2.0
     while time.monotonic()<deadline:
         try:os.killpg(process.pid,0)
-        except ProcessLookupError:return
+        except (ProcessLookupError,PermissionError):return
         time.sleep(.01)
     try:os.killpg(process.pid,signal.SIGKILL)
-    except ProcessLookupError:pass
+    except (ProcessLookupError,PermissionError):pass
     deadline=time.monotonic()+1.0
     while time.monotonic()<deadline:
         try:os.killpg(process.pid,0)
-        except ProcessLookupError:return
+        except (ProcessLookupError,PermissionError):return
         time.sleep(.01)
 
 

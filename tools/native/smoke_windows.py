@@ -62,47 +62,59 @@ def main():
                         stdin=subprocess.DEVNULL,
                     )
                 try:
-                    app = Application(backend='uia').connect(process=process.pid, timeout=15)
-                    window = app.window(title='NetMate')
-                    window.wait('visible', timeout=15)
-                except Exception:
-                    report = [f'cycle {cycle}: netmate-ui pid {process.pid} poll={process.poll()}']
-                    report.append('--- netmate-ui startup trace ---')
-                    report.append(trace.read_text(errors='replace') if trace.exists() else '(missing)')
-                    report.append('--- windows error reporting ---')
-                    report.append(crash_report())
-                    report.append('--- netmate-ui console output ---')
-                    report.append(ui_log.read_text(errors='replace') if ui_log.exists() else '(empty)')
-                    report.append('--- windows reported by UIA for the process ---')
                     try:
-                        report += [str(e) for e in findwindows.find_elements(process=process.pid, backend='uia')]
-                    except Exception as exc:
-                        report.append(f'enumeration failed: {exc!r}')
-                    raise RuntimeError('\n'.join(report)) from None
-                if cycle == 0:
-                    for theme, switch, next_switch in [('light', '切换至白天模式', '切换至黑夜模式'), ('dark', '切换至黑夜模式', '切换至白天模式')]:
-                        toggle = window.child_window(title=switch, control_type='Button')
-                        if toggle.exists(timeout=1):
-                            toggle.click()
-                        window.child_window(title=next_switch, control_type='Button').wait('visible', timeout=5)
-                        for page, ready in [('运行状态', '网络连接状态'), ('配置设置', '账号配置'), ('运行日志', '搜索 / 刷新'), ('关于', '检查更新')]:
-                            window.child_window(title=page, control_type='Button').click()
-                            window.child_window(title=ready).wait('visible', timeout=5)
-                            window.capture_as_image().save(screenshots / f'{theme}-{page}.png')
-                    window.child_window(title='运行日志', control_type='Button').click()
-                    search = window.child_window(auto_id='120', control_type='Edit')
-                    search.set_edit_text('draft-filter')
-                    assert search.get_value() == 'draft-filter', 'UI Automation could not populate the filter'
-                    window.child_window(title='切换至白天模式', control_type='Button').click()
-                    assert search.get_value() == 'draft-filter', 'Theme switch discarded an input'
-                    assert Path(profile, 'appearance-v1').read_text().strip() == 'light'
-                else:
-                    window.child_window(title='切换至黑夜模式', control_type='Button').wait('visible', timeout=5)
-                window.child_window(title='关于', control_type='Button').click()
-                window.child_window(title='检查更新', control_type='Button').wait('visible', timeout=5)
-                window.close()
-                process.wait(timeout=10)
-                assert subprocess.run([str(binary / 'netmate-agent.exe'), '--status'], env=env, capture_output=True).returncode == 0
+                        app = Application(backend='uia').connect(process=process.pid, timeout=15)
+                        window = app.window(title='NetMate')
+                        window.wait('visible', timeout=15)
+                    except Exception:
+                        report = [f'cycle {cycle}: netmate-ui pid {process.pid} poll={process.poll()}']
+                        report.append('--- netmate-ui startup trace ---')
+                        report.append(trace.read_text(errors='replace') if trace.exists() else '(missing)')
+                        report.append('--- windows error reporting ---')
+                        report.append(crash_report())
+                        report.append('--- netmate-ui console output ---')
+                        report.append(ui_log.read_text(errors='replace') if ui_log.exists() else '(empty)')
+                        report.append('--- windows reported by UIA for the process ---')
+                        try:
+                            report += [str(e) for e in findwindows.find_elements(process=process.pid, backend='uia')]
+                        except Exception as exc:
+                            report.append(f'enumeration failed: {exc!r}')
+                        raise RuntimeError('\n'.join(report)) from None
+                    if cycle == 0:
+                        for theme, switch, next_switch in [('light', '切换至白天模式', '切换至黑夜模式'), ('dark', '切换至黑夜模式', '切换至白天模式')]:
+                            toggle = window.child_window(title=switch, control_type='Button')
+                            if toggle.exists(timeout=1):
+                                toggle.click()
+                            window.child_window(title=next_switch, control_type='Button').wait('visible', timeout=5)
+                            for page, ready in [('运行状态', '网络连接状态'), ('配置设置', '账号配置'), ('运行日志', '搜索 / 刷新'), ('关于', '检查更新')]:
+                                window.child_window(title=page, control_type='Button').click()
+                                try:
+                                    window.child_window(title=ready).wait('visible', timeout=5)
+                                except Exception as exc:
+                                    raise RuntimeError(f'cycle {cycle} theme={theme} page={page!r} ready={ready!r}: {exc}') from exc
+                                window.capture_as_image().save(screenshots / f'{theme}-{page}.png')
+                        window.child_window(title='运行日志', control_type='Button').click()
+                        search = window.child_window(auto_id='120', control_type='Edit')
+                        search.set_edit_text('draft-filter')
+                        assert search.get_value() == 'draft-filter', 'UI Automation could not populate the filter'
+                        window.child_window(title='切换至白天模式', control_type='Button').click()
+                        assert search.get_value() == 'draft-filter', 'Theme switch discarded an input'
+                        assert Path(profile, 'appearance-v1').read_text().strip() == 'light'
+                    else:
+                        window.child_window(title='切换至黑夜模式', control_type='Button').wait('visible', timeout=5)
+                    window.child_window(title='关于', control_type='Button').click()
+                    window.child_window(title='检查更新', control_type='Button').wait('visible', timeout=5)
+                    window.close()
+                    process.wait(timeout=10)
+                    assert subprocess.run([str(binary / 'netmate-agent.exe'), '--status'], env=env, capture_output=True).returncode == 0
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
         finally:
             subprocess.run([str(binary / 'netmate-agent.exe'), '--request', '{"op":"quit"}'], env=env, capture_output=True)
             agent.wait(timeout=10)

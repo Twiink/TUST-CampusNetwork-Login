@@ -706,17 +706,9 @@ pub(super) unsafe fn switcher(
 }
 
 pub(super) unsafe fn home_page(h: HWND) {
-    // Hidden accessible group marker preserving UI Automation `网络连接状态`.
-    label(
-        h,
-        0,
-        (0, 0, 1, 1),
-        "网络连接状态",
-        Look {
-            shape: Shape::Hidden,
-            ..Default::default()
-        },
-    );
+    // 复用 `anchor` 保留 UI Automation 的 `网络连接状态` 锚点：
+    // 宽度为 `CW`，避免在 `content_scale < 1.0`（如 1024×768 CI 桌面）下 1px 宽度被截断为 0 导致 UIA 判为不可见。
+    anchor(h, 0, "网络连接状态");
     let (snapshot, config) = {
         let s = ui();
         (s.state.clone(), s.config.clone())
