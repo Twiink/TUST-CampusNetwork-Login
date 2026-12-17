@@ -9,6 +9,7 @@ settings:
   base:
     CODE_SIGN_IDENTITY: '-'
     SWIFT_VERSION: '5.0'
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 targets:
   NetMateApplication:
     type: application

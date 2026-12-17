@@ -296,6 +296,8 @@ pub fn run() {
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance.into(),
+            hIcon: LoadIconW(Some(instance.into()), PCWSTR(1usize as *const u16))
+                .unwrap_or_default(),
             lpszClassName: w!("NetMateNativeUi"),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap(),
             ..Default::default()

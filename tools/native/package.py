@@ -101,13 +101,17 @@ def main():
             (launch / 'netmate-cli').symlink_to('../lib/netmate-native/netmate-cli')
             skill = stage / 'usr/share/doc/netmate-native/skills/netmate-cli'; skill.mkdir(parents=True)
             shutil.copy2(ROOT / 'skills/netmate-cli/SKILL.md', skill / 'SKILL.md')
+            for icon in sorted((ROOT / 'assets/branding/hicolor').glob('*/apps/netmate.png')):
+                destination = stage / 'usr/share/icons/hicolor' / icon.relative_to(ROOT / 'assets/branding/hicolor')
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(icon, destination)
             applications = stage / 'usr/share/applications'; applications.mkdir(parents=True)
             (applications / 'com.netmate.native.ui.desktop').write_text(
                 '[Desktop Entry]\n'
                 'Type=Application\n'
                 'Name=NetMate\n'
                 'Exec=/usr/lib/netmate-native/netmate-ui\n'
-                'Icon=network-wireless\n'
+                'Icon=netmate\n'
                 'Categories=Network;\n'
                 'StartupNotify=true\n'
                 'StartupWMClass=com.netmate.native.ui\n'
@@ -147,7 +151,7 @@ def main():
                     f'%description\nNetMate native desktop application.\n\n'
                     f'%install\nmkdir -p %{{buildroot}}/usr\ncp -a "{stage}/usr/." %{{buildroot}}/usr/\n\n'
                     f'%preun\npkill -x netmate-ui 2>/dev/null || true\npkill -x netmate-agent 2>/dev/null || true\n\n'
-                    f'%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/bin/netmate-agent\n/usr/bin/netmate-cli\n/usr/share/doc/netmate-native\n/usr/share/applications/com.netmate.native.ui.desktop\n'
+                    f'%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/bin/netmate-agent\n/usr/bin/netmate-cli\n/usr/share/doc/netmate-native\n/usr/share/applications/com.netmate.native.ui.desktop\n/usr/share/icons/hicolor/*/apps/netmate.png\n'
                 )
                 run('rpmbuild', '--define', f'_topdir {top}', '-bb', spec)
                 for file in (top / 'RPMS').rglob('*.rpm'):
@@ -170,6 +174,8 @@ Name "NetMate"
 OutFile "{output / f'NetMate-{VERSION}-windows-{arch}.exe'}"
 InstallDir "$LOCALAPPDATA\\Programs\\NetMate"
 RequestExecutionLevel user
+Icon "{ROOT / 'assets/branding/netmate-app.ico'}"
+UninstallIcon "{ROOT / 'assets/branding/netmate-app.ico'}"
 Page directory
 Page instfiles
 Section
@@ -233,8 +239,10 @@ SectionEnd
                 dst = executables / name
                 shutil.copy2(ROOT / 'apps/macos/.build/release' / name, dst)
                 run('strip', '-x', dst)
+            resources = app / 'Contents/Resources'
+            run('iconutil', '-c', 'icns', '-o', resources / 'AppIcon.icns', ROOT / 'assets/branding/NetMate.iconset')
             with (app / 'Contents/Info.plist').open('wb') as file:
-                plistlib.dump({'CFBundleName': 'NetMate', 'CFBundleDisplayName': 'NetMate', 'CFBundleIdentifier': 'com.netmate.native', 'CFBundlePackageType': 'APPL', 'NSPrincipalClass': 'NSApplication', 'CFBundleExecutable': 'netmate-ui', 'CFBundleVersion': VERSION, 'CFBundleShortVersionString': VERSION, 'LSMinimumSystemVersion': '12.0', 'NSLocationWhenInUseUsageDescription': '读取 WiFi 名称以应用对应的连接和认证规则', 'NSHighResolutionCapable': True}, file)
+                plistlib.dump({'CFBundleName': 'NetMate', 'CFBundleDisplayName': 'NetMate', 'CFBundleIdentifier': 'com.netmate.native', 'CFBundlePackageType': 'APPL', 'NSPrincipalClass': 'NSApplication', 'CFBundleExecutable': 'netmate-ui', 'CFBundleIconFile': 'AppIcon', 'CFBundleVersion': VERSION, 'CFBundleShortVersionString': VERSION, 'LSMinimumSystemVersion': '12.0', 'NSLocationWhenInUseUsageDescription': '读取 WiFi 名称以应用对应的连接和认证规则', 'NSHighResolutionCapable': True}, file)
             entitlements = ROOT / 'apps/macos/NetMate.entitlements'
             identity = os.environ.get('APPLE_SIGNING_IDENTITY', '-')
             sign_flags = ['--options', 'runtime', '--timestamp'] if identity != '-' else ['--options', 'runtime']

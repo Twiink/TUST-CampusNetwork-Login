@@ -123,7 +123,7 @@ impl Platform {
             .replace('`', "\\`")
             .replace('$', "\\$")
             .replace('%', "%%");
-        netmate_core::store::atomic_write(&file,format!("[Desktop Entry]\nType=Application\nName=NetMate\nExec=\"{path}\" --background\nIcon=network-wireless\nX-GNOME-Autostart-enabled=true\n").as_bytes())
+        netmate_core::store::atomic_write(&file,format!("[Desktop Entry]\nType=Application\nName=NetMate\nExec=\"{path}\" --background\nIcon=netmate\nX-GNOME-Autostart-enabled=true\n").as_bytes())
     }
 }
 impl Wifi for Platform {

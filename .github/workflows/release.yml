@@ -1,6 +1,11 @@
 name: Release
 on:
   workflow_dispatch:
+    inputs:
+      endurance:
+        description: Run the two-hour idle memory regression
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -26,9 +31,11 @@ jobs:
     secrets: inherit
   endurance:
     needs: build
+    if: ${{ inputs.endurance }}
     uses: ./.github/workflows/native-endurance.yml
   draft:
     needs: [prepare, build, endurance]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.build.result == 'success' && (needs.endurance.result == 'success' || needs.endurance.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
