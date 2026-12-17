@@ -18,6 +18,7 @@ import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.netmate.app.MainActivity
+import com.netmate.app.R
 import com.netmate.app.auth.AutoAuthEngine
 import com.netmate.app.auth.AutoAuthResult
 import com.netmate.app.auth.AutoAuthStore
@@ -231,7 +232,7 @@ class BackgroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(statusText)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_netmate)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setSilent(true)

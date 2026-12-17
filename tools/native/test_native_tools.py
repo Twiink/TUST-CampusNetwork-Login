@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Unit tests for native packaging, manifest signing, APK budget and measurement guards."""
 import base64
+import configparser
 import importlib.util
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -22,6 +25,74 @@ import startup  # noqa: E402
 import startup_android  # noqa: E402
 
 HAS_CRYPTO = importlib.util.find_spec('cryptography') is not None
+
+
+class AppIconTests(unittest.TestCase):
+    brand = package.ROOT / 'assets/branding'
+    app_id = 'com.netmate.native.ui'
+
+    def _png(self, path, size):
+        data = path.read_bytes()
+        self.assertEqual(data[:8], b'\x89PNG\r\n\x1a\n', path)
+        # Transparent corners require RGBA (PNG colour type 6).
+        self.assertEqual(struct.unpack_from('>IIBB', data, 16), (size, size, 8, 6), path)
+        return data
+
+    def _artwork(self, size):
+        if size == 1024:
+            return self._png(self.brand / 'netmate-app-icon.png', size)
+        return self._png(self.brand / f'hicolor/{size}x{size}/apps/{self.app_id}.png', size)
+
+    def test_linux_desktop_resolves_all_installed_icons(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package.install_linux_desktop(Path(tmp))
+            share = Path(tmp) / 'usr/share'
+            entry = configparser.ConfigParser()
+            entry.read(share / f'applications/{self.app_id}.desktop')
+            desktop = entry['Desktop Entry']
+            self.assertEqual(desktop['StartupWMClass'], self.app_id)
+            self.assertEqual(desktop['Icon'], self.app_id)
+            for size in (16, 24, 32, 48, 64, 128, 256, 512):
+                path = share / f'icons/hicolor/{size}x{size}/apps/{desktop["Icon"]}.png'
+                self.assertEqual(self._png(path, size), self._artwork(size))
+
+    def test_windows_ico_contains_the_same_png_frames(self):
+        ico = (self.brand / 'netmate-app.ico').read_bytes()
+        sizes = (16, 24, 32, 48, 64, 128, 256)
+        self.assertEqual(struct.unpack_from('<HHH', ico), (0, 1, len(sizes)))
+        for index, size in enumerate(sizes):
+            width, height, length, offset = struct.unpack_from('<BB6xII', ico, 6 + 16 * index)
+            self.assertEqual((width or 256, height or 256), (size, size))
+            self.assertEqual(ico[offset:offset + length], self._artwork(size))
+
+    def test_macos_iconutil_and_xcode_assets_match(self):
+        catalog = package.ROOT / 'apps/macos/Sources/NetMate/Assets.xcassets/AppIcon.appiconset'
+        images = json.loads((catalog / 'Contents.json').read_text())['images']
+        slots = {(f'{n}x{n}', scale) for n in (16, 32, 128, 256, 512) for scale in ('1x', '2x')}
+        self.assertEqual({(img['size'], img['scale']) for img in images}, slots)
+        for img in images:
+            size = int(img['size'].split('x')[0]) * int(img['scale'][0])
+            expected = self._artwork(size)
+            for folder in (catalog, self.brand / 'NetMate.iconset'):
+                self.assertEqual(self._png(folder / img['filename'], size), expected)
+
+    def test_android_launcher_masks_and_legacy_densities(self):
+        main = package.ROOT / 'apps/android/app/src/main'
+        res = main / 'res'
+        ns = '{http://schemas.android.com/apk/res/android}'
+        app = ET.parse(main / 'AndroidManifest.xml').find('application')
+        self.assertEqual(app.get(ns + 'icon'), '@mipmap/ic_launcher')
+        self.assertEqual(app.get(ns + 'roundIcon'), '@mipmap/ic_launcher_round')
+        aliases = ET.parse(res / 'values-anydpi-v26/icons.xml')
+        self.assertEqual(aliases.find("item[@name='ic_launcher_round']").text, '@mipmap/ic_launcher')
+        icon = ET.parse(res / 'mipmap-anydpi-v26/ic_launcher.xml').getroot()
+        self.assertEqual(icon.tag, 'adaptive-icon')
+        self.assertEqual(icon.find('foreground/inset').get(ns + 'drawable'), '@drawable/netmate_pass')
+        self.assertEqual(icon.find('monochrome/inset').get(ns + 'drawable'), '@drawable/ic_netmate')
+        self.assertEqual(self._png(res / 'drawable-nodpi/netmate_pass.png', 256), self._artwork(256))
+        for density, size in [('m', 48), ('h', 72), ('xh', 96), ('xxh', 144), ('xxxh', 192)]:
+            for suffix in ('', '_round'):
+                self._png(res / f'mipmap-{density}dpi/ic_launcher{suffix}.png', size)
 
 
 class CheckApkTests(unittest.TestCase):

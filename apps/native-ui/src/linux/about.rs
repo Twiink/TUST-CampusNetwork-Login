@@ -1,51 +1,6 @@
 //! 关于页与签名更新状态轮询。
 
 use super::*;
-use gtk::cairo;
-use std::f64::consts::PI;
-
-/// 绘制 NetMate 单色精密几何徽标（圆角底板 + 同心无线信号弧线）。
-fn draw_brand_mark(area: &gtk::DrawingArea, cr: &cairo::Context, width: i32, height: i32) {
-    let w = width as f64;
-    let h = height as f64;
-    let r = 14.0;
-    let dark = area
-        .root()
-        .and_downcast::<gtk::Window>()
-        .is_some_and(|win| win.has_css_class("dark"));
-
-    cr.new_sub_path();
-    cr.arc(w - r, r, r, -PI / 2.0, 0.0);
-    cr.arc(w - r, h - r, r, 0.0, PI / 2.0);
-    cr.arc(r, h - r, r, PI / 2.0, PI);
-    cr.arc(r, r, r, PI, 3.0 * PI / 2.0);
-    cr.close_path();
-
-    if dark {
-        cr.set_source_rgb(0.941, 0.949, 0.961);
-    } else {
-        cr.set_source_rgb(0.078, 0.086, 0.102);
-    }
-    let _ = cr.fill();
-
-    if dark {
-        cr.set_source_rgb(0.067, 0.075, 0.090);
-    } else {
-        cr.set_source_rgb(1.0, 1.0, 1.0);
-    }
-    let cx = w * 0.5;
-    let cy = h * 0.68;
-    cr.set_line_width(2.5);
-    cr.set_line_cap(cairo::LineCap::Round);
-    for radius in [7.8, 14.0, 20.2] {
-        cr.new_sub_path();
-        cr.arc(cx, cy, radius, -PI * 0.77, -PI * 0.23);
-        let _ = cr.stroke();
-    }
-    cr.new_sub_path();
-    cr.arc(cx, cy, 2.7, 0.0, 2.0 * PI);
-    let _ = cr.fill();
-}
 
 /// 关于页：单纵轴对称精密构图——居中品牌铭牌、通栏分组操作列表、2×2 等高能力格、底栏。
 pub(super) fn about_page(state: &Rc<RefCell<Ui>>, content: &gtk::Box) {
@@ -57,11 +12,16 @@ pub(super) fn about_page(state: &Rc<RefCell<Ui>>, content: &gtk::Box) {
     let hero = column(&root, 8, &["about-hero"]);
     hero.set_halign(gtk::Align::Fill);
 
-    let mark = gtk::DrawingArea::new();
-    mark.set_content_width(56);
-    mark.set_content_height(56);
+    // Embed the installed artwork so a standalone binary also has a branded About page.
+    let png = glib::Bytes::from_static(include_bytes!(
+        "../../../../assets/branding/hicolor/128x128/apps/com.netmate.native.ui.png"
+    ));
+    let mark = match gtk::gdk::Texture::from_bytes(&png) {
+        Ok(texture) => gtk::Image::from_paintable(Some(&texture)),
+        Err(_) => gtk::Image::from_icon_name(DESKTOP_ID),
+    };
+    mark.set_pixel_size(56);
     mark.set_halign(gtk::Align::Center);
-    mark.set_draw_func(draw_brand_mark);
     hero.append(&mark);
 
     let title_row = row(&hero, 10);

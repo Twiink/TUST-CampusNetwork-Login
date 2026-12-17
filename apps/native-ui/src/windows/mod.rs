@@ -53,6 +53,8 @@ const LEFT: i32 = 332;
 const TOP: i32 = 76;
 /// Content width in the right workspace.
 const CW: i32 = 780;
+// winres::WindowsResource::set_icon assigns group resource 1.
+const APP_ICON: PCWSTR = PCWSTR(std::ptr::without_provenance::<u16>(1));
 const HOME: u16 = 1;
 const LOGS: u16 = 4;
 const SETTINGS: u16 = 5;
@@ -296,11 +298,7 @@ pub fn run() {
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance.into(),
-            hIcon: LoadIconW(
-                Some(instance.into()),
-                PCWSTR(std::ptr::without_provenance::<u16>(1)),
-            )
-            .unwrap_or_default(),
+            hIcon: LoadIconW(Some(instance.into()), APP_ICON).unwrap_or_default(),
             lpszClassName: w!("NetMateNativeUi"),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap(),
             ..Default::default()

@@ -6,6 +6,7 @@
 //! `NetMate-<rule>` profile，再通过 D-Bus 激活。
 
 use super::*;
+use crate::tray::DESKTOP_ID;
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use zbus::{
@@ -90,11 +91,11 @@ impl Platform {
                     &(
                         "NetMate",
                         0u32,
-                        "network-wireless",
+                        DESKTOP_ID,
                         title,
                         body,
                         Vec::<String>::new(),
-                        HashMap::<String, Value>::new(),
+                        HashMap::from([("desktop-entry", Value::from(DESKTOP_ID))]),
                         5000i32,
                     ),
                 )
@@ -123,7 +124,11 @@ impl Platform {
             .replace('`', "\\`")
             .replace('$', "\\$")
             .replace('%', "%%");
-        netmate_core::store::atomic_write(&file,format!("[Desktop Entry]\nType=Application\nName=NetMate\nExec=\"{path}\" --background\nIcon=netmate\nX-GNOME-Autostart-enabled=true\n").as_bytes())
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=NetMate\nExec=\"{path}\" --background\n\
+             Icon={DESKTOP_ID}\nX-GNOME-Autostart-enabled=true\n"
+        );
+        netmate_core::store::atomic_write(&file, entry.as_bytes())
     }
 }
 impl Wifi for Platform {

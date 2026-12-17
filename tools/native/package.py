@@ -27,10 +27,34 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['package']['version']
+LINUX_APP_ID = 'com.netmate.native.ui'
+LINUX_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 
 
 def run(*command, cwd=ROOT):
     subprocess.run([str(x) for x in command], cwd=cwd, check=True)
+
+
+def install_linux_desktop(stage: Path):
+    """Stage every advertised size or fail the build before an incomplete package ships."""
+    share = stage / 'usr/share'
+    for size in LINUX_ICON_SIZES:
+        relative = Path(f'{size}x{size}/apps/{LINUX_APP_ID}.png')
+        destination = share / 'icons/hicolor' / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / 'assets/branding/hicolor' / relative, destination)
+    applications = share / 'applications'
+    applications.mkdir(parents=True, exist_ok=True)
+    (applications / f'{LINUX_APP_ID}.desktop').write_text(
+        '[Desktop Entry]\n'
+        'Type=Application\n'
+        'Name=NetMate\n'
+        'Exec=/usr/lib/netmate-native/netmate-ui\n'
+        f'Icon={LINUX_APP_ID}\n'
+        'Categories=Network;\n'
+        'StartupNotify=true\n'
+        f'StartupWMClass={LINUX_APP_ID}\n'
+    )
 
 
 def macos_dmg_command(stage: Path, image: Path, mac_version: str | None = None) -> list[str]:
@@ -101,21 +125,7 @@ def main():
             (launch / 'netmate-cli').symlink_to('../lib/netmate-native/netmate-cli')
             skill = stage / 'usr/share/doc/netmate-native/skills/netmate-cli'; skill.mkdir(parents=True)
             shutil.copy2(ROOT / 'skills/netmate-cli/SKILL.md', skill / 'SKILL.md')
-            for icon in sorted((ROOT / 'assets/branding/hicolor').glob('*/apps/netmate.png')):
-                destination = stage / 'usr/share/icons/hicolor' / icon.relative_to(ROOT / 'assets/branding/hicolor')
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(icon, destination)
-            applications = stage / 'usr/share/applications'; applications.mkdir(parents=True)
-            (applications / 'com.netmate.native.ui.desktop').write_text(
-                '[Desktop Entry]\n'
-                'Type=Application\n'
-                'Name=NetMate\n'
-                'Exec=/usr/lib/netmate-native/netmate-ui\n'
-                'Icon=netmate\n'
-                'Categories=Network;\n'
-                'StartupNotify=true\n'
-                'StartupWMClass=com.netmate.native.ui\n'
-            )
+            install_linux_desktop(stage)
             if kind == 'deb':
                 control = stage / 'DEBIAN'; control.mkdir()
                 (control / 'control').write_text(
@@ -151,7 +161,8 @@ def main():
                     f'%description\nNetMate native desktop application.\n\n'
                     f'%install\nmkdir -p %{{buildroot}}/usr\ncp -a "{stage}/usr/." %{{buildroot}}/usr/\n\n'
                     f'%preun\npkill -x netmate-ui 2>/dev/null || true\npkill -x netmate-agent 2>/dev/null || true\n\n'
-                    f'%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/bin/netmate-agent\n/usr/bin/netmate-cli\n/usr/share/doc/netmate-native\n/usr/share/applications/com.netmate.native.ui.desktop\n/usr/share/icons/hicolor/*/apps/netmate.png\n'
+                    f'%files\n/usr/lib/netmate-native\n/usr/bin/netmate\n/usr/bin/netmate-agent\n/usr/bin/netmate-cli\n/usr/share/doc/netmate-native\n'
+                    f'/usr/share/applications/{LINUX_APP_ID}.desktop\n/usr/share/icons/hicolor/*/apps/{LINUX_APP_ID}.png\n'
                 )
                 run('rpmbuild', '--define', f'_topdir {top}', '-bb', spec)
                 for file in (top / 'RPMS').rglob('*.rpm'):
@@ -190,11 +201,14 @@ SetOutPath "$INSTDIR"
 File "{stage / 'netmate-agent.exe'}"
 File "{stage / 'netmate-cli.exe'}"
 File "{stage / 'netmate-ui.exe'}"
+File /oname=NetMate.ico "{ROOT / 'assets/branding/netmate-app.ico'}"
 SetOutPath "$INSTDIR\\skills\\netmate-cli"
 File "{stage / 'skills/netmate-cli/SKILL.md'}"
-CreateShortcut "$SMPROGRAMS\\NetMate.lnk" "$INSTDIR\\netmate-ui.exe"
+SetOutPath "$INSTDIR"
+CreateShortcut "$SMPROGRAMS\\NetMate.lnk" "$INSTDIR\\netmate-ui.exe" "" "$INSTDIR\\NetMate.ico" 0
 WriteUninstaller "$INSTDIR\\Uninstall.exe"
 WriteRegStr HKCU "{uninstall_key}" "DisplayName" "NetMate"
+WriteRegStr HKCU "{uninstall_key}" "DisplayIcon" "$INSTDIR\\NetMate.ico"
 WriteRegStr HKCU "{uninstall_key}" "DisplayVersion" "{VERSION}"
 WriteRegStr HKCU "{uninstall_key}" "Publisher" "NetMate"
 WriteRegStr HKCU "{uninstall_key}" "InstallLocation" "$INSTDIR"
@@ -214,6 +228,7 @@ Delete "$SMPROGRAMS\\NetMate.lnk"
 DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "NetMateNative"
 DeleteRegKey HKCU "{uninstall_key}"
 Delete "$INSTDIR\\netmate-ui.exe"
+Delete "$INSTDIR\\NetMate.ico"
 Delete "$INSTDIR\\netmate-agent.exe"
 Delete "$INSTDIR\\netmate-cli.exe"
 Delete "$INSTDIR\\skills\\netmate-cli\\SKILL.md"

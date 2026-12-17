@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/netmate_paper" />
+    <foreground>
+        <!-- Keep the pass and its cable inside the mask while the paper fills the edges. -->
+        <inset android:drawable="@drawable/netmate_pass" android:inset="15%" />
+    </foreground>
+    <monochrome>
+        <inset android:drawable="@drawable/ic_netmate" android:inset="22.5%" />
+    </monochrome>
+</adaptive-icon>

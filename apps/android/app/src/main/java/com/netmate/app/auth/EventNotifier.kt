@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.netmate.app.MainActivity
+import com.netmate.app.R
 
 /**
  * 事件通知（WiFi 断开 / WiFi 重连成功 / WiFi 重连全部失败 / 认证恢复）。
@@ -55,7 +56,7 @@ object EventNotifier {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_netmate)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)

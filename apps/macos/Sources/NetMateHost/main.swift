@@ -21,7 +21,15 @@ final class Host: NSObject,NSApplicationDelegate,CWEventDelegate,CLLocationManag
     func applicationDidFinishLaunching(_ note:Notification){
         NSApp.setActivationPolicy(.accessory)
         status=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
-        status.button?.title="NM"
+        // The host is a helper executable. Prefer the bundle artwork over its process icon.
+        let artwork = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+            .flatMap { NSImage(contentsOf: $0) }
+        if let icon = artwork ?? (NSImage(named: "AppIcon")?.copy() as? NSImage) {
+            icon.size = NSSize(width: 18, height: 18)
+            status.button?.image = icon
+            status.button?.imagePosition = .imageLeading
+        }
+        updateStatus(online: false)
         let menu=NSMenu()
         for(title,selector)in[("打开 NetMate",#selector(open)),("立即登录",#selector(login)),("注销并暂停认证",#selector(logout)),("恢复网络",#selector(retry)),("退出 NetMate",#selector(quit))]{
             let item=NSMenuItem(title:title,action:selector,keyEquivalent:"")
@@ -46,6 +54,13 @@ final class Host: NSObject,NSApplicationDelegate,CWEventDelegate,CLLocationManag
         }
         startSubscribeLoop()
     }
+    func updateStatus(online: Bool) {
+        guard let button = status.button else { return }
+        let name = button.image == nil ? "NM" : ""
+        button.title = name + (online ? " ✓" : "")
+        button.toolTip = online ? "NetMate · 已联网" : "NetMate · 等待网络"
+        button.setAccessibilityLabel(button.toolTip)
+    }
     func startSubscribeLoop() {
         DispatchQueue.global(qos:.utility).async{[weak self]in
             var backoff:TimeInterval=0.5
@@ -58,7 +73,7 @@ final class Host: NSObject,NSApplicationDelegate,CWEventDelegate,CLLocationManag
                                 NSApp.terminate(nil)
                                 return
                             }
-                            self.status.button?.title=(snapshot["internetReachable"] as? Bool==true) ? "NM ✓":"NM"
+                            self.updateStatus(online: snapshot["internetReachable"] as? Bool == true)
                             if self.canNotify,let notice=snapshot["notification"] as? [String:Any],let id=notice["id"] as? UInt64,id != self.lastNotice {
                                 self.lastNotice=id
                                 let content=UNMutableNotificationContent()

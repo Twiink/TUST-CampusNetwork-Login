@@ -12,8 +12,9 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
-    core::w,
+    core::{PCWSTR, w},
 };
+const APP_ICON: PCWSTR = PCWSTR(std::ptr::without_provenance::<u16>(1));
 static WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static CALLS: OnceLock<mpsc::Sender<Call>> = OnceLock::new();
@@ -34,17 +35,31 @@ fn copy_utf16(dest: &mut [u16], text: &str) {
 }
 
 unsafe fn add_tray_icon(h: HWND) {
+    let Ok(instance) = GetModuleHandleW(None) else {
+        return;
+    };
+    let Ok(image) = LoadImageW(
+        Some(instance.into()),
+        APP_ICON,
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR,
+    ) else {
+        return;
+    };
     let mut icon = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: h,
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_APP + 1,
-        hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+        hIcon: HICON(image.0),
         ..Default::default()
     };
     copy_utf16(&mut icon.szTip, "NetMate");
     let _ = Shell_NotifyIconW(NIM_ADD, &icon);
+    let _ = DestroyIcon(icon.hIcon);
 }
 
 fn send(command: Command) {
@@ -211,12 +226,16 @@ pub fn notify(title: &str, message: &str) {
         return;
     }
     unsafe {
+        let balloon = GetModuleHandleW(None)
+            .and_then(|instance| LoadIconW(Some(instance.into()), APP_ICON))
+            .unwrap_or_default();
         let mut data = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: HWND(raw as *mut _),
             uID: 1,
             uFlags: NIF_INFO,
-            dwInfoFlags: NIIF_INFO,
+            dwInfoFlags: NIIF_USER | NIIF_LARGE_ICON,
+            hBalloonIcon: balloon,
             ..Default::default()
         };
         copy_utf16(&mut data.szInfoTitle, title);

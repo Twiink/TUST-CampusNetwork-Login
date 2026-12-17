@@ -17,6 +17,7 @@ use netmate_ipc::{
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 type Edit = Box<dyn Fn(&mut Value)>;
+const DESKTOP_ID: &str = "com.netmate.native.ui";
 
 mod about;
 mod home;
@@ -76,13 +77,14 @@ struct Ui {
 /// 创建 GTK 应用、加载 CSS、订阅后台并显示第一页。
 pub fn run() {
     let app = gtk::Application::builder()
-        .application_id("com.netmate.native.ui")
+        .application_id(DESKTOP_ID)
         .build();
     app.connect_activate(|app| {
         if let Some(window) = app.active_window() {
             window.present();
             return;
         }
+        gtk::Window::set_default_icon_name(DESKTOP_ID);
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title("NetMate")

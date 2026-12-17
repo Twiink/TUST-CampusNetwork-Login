@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-agent"
-version = "2.1.3"
+version = "2.1.4"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1418,12 +1418,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows",
+ "winres",
  "zbus",
 ]
 
 [[package]]
 name = "netmate-cli"
-version = "2.1.3"
+version = "2.1.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -1431,11 +1432,12 @@ dependencies = [
  "netmate-ipc",
  "serde_json",
  "tokio",
+ "winres",
 ]
 
 [[package]]
 name = "netmate-core"
-version = "2.1.3"
+version = "2.1.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1455,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-ipc"
-version = "2.1.3"
+version = "2.1.4"
 dependencies = [
  "anyhow",
  "libc",
@@ -1468,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-platform"
-version = "2.1.3"
+version = "2.1.4"
 dependencies = [
  "libc",
  "objc2",
@@ -1480,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-ui"
-version = "2.1.3"
+version = "2.1.4"
 dependencies = [
  "anyhow",
  "async-channel",

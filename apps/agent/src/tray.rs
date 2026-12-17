@@ -5,6 +5,10 @@
 //! 相同的校验、串行化和持久化路径。
 
 use super::*;
+
+#[cfg(target_os = "linux")]
+pub(crate) const DESKTOP_ID: &str = "com.netmate.native.ui";
+
 #[cfg(target_os = "linux")]
 fn submit(calls: &mpsc::Sender<Call>, command: Command) {
     let (reply, _) = oneshot::channel();
@@ -22,7 +26,7 @@ pub fn start(
     }
     impl ksni::Tray for Tray {
         fn id(&self) -> String {
-            "com.netmate.native".into()
+            DESKTOP_ID.into()
         }
         fn title(&self) -> String {
             if self.online {
@@ -33,12 +37,14 @@ pub fn start(
             .into()
         }
         fn icon_name(&self) -> String {
-            if self.online {
-                "network-wireless-signal-excellent-symbolic"
-            } else {
-                "network-wireless-offline-symbolic"
+            DESKTOP_ID.into()
+        }
+        fn tool_tip(&self) -> ksni::ToolTip {
+            ksni::ToolTip {
+                icon_name: self.icon_name(),
+                title: self.title(),
+                ..Default::default()
             }
-            .into()
         }
         fn activate(&mut self, _x: i32, _y: i32) {
             submit(&self.calls, Command::OpenUi);
@@ -46,6 +52,13 @@ pub fn start(
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::StandardItem;
             vec![
+                StandardItem {
+                    label: self.title(),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+                ksni::MenuItem::Separator,
                 StandardItem {
                     label: "打开 NetMate".into(),
                     activate: Box::new(|s: &mut Tray| submit(&s.calls, Command::OpenUi)),

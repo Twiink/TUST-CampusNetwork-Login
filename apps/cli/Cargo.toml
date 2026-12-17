@@ -1,5 +1,6 @@
 [package]
 name = "netmate-cli"
+build = "../../tools/native/windows_resources.rs"
 version.workspace = true
 edition.workspace = true
 
@@ -16,3 +17,6 @@ tokio = { version = "1", features = ["io-util", "net", "process", "rt", "time"] 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[build-dependencies]
+winres = "0.1.12"

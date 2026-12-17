@@ -5,14 +5,13 @@ use super::*;
 
 /// 关于页：品牌信息、软件更新、项目链接与功能概览。
 pub(super) unsafe fn about_page(h: HWND) {
-    surface(CW / 2 - 28, 0, 56, 56, Surface::Field);
     label(
         h,
         0,
-        (CW / 2 - 15, 13, 30, 30),
+        (CW / 2 - 28, 0, 56, 56),
         "",
         Look {
-            shape: Shape::Icon(1, Ink::Text),
+            shape: Shape::AppIcon,
             ..Default::default()
         },
     );

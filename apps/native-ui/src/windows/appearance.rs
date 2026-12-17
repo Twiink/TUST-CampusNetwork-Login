@@ -263,8 +263,8 @@ pub enum Shape {
     Lamp(u8),
     /// 3 check mark, 4 loading ring.
     Glyph(u8, Ink),
-    /// An outline icon (same ids as `icon`) centered in the control.
-    Icon(u8, Ink),
+    /// Full-colour application icon on the About page.
+    AppIcon,
     /// The rail brand: a small card with a gold chip, "NetMate" and the school name.
     Brand,
     /// The card's gold chip (46×34); `true` is the grey chip of the empty dashed card.
@@ -936,7 +936,7 @@ pub unsafe fn background(
     }
 }
 /// Outline icons from `app.js` (24-unit viewBox) drawn `size` pixels wide at (x, y).
-/// 1 WiFi, 5 sliders, 4 document, 6 info, 7 refresh, 8 chevron down, 9 chevron up, 10 check.
+/// 5 sliders, 4 document, 6 info, 7 refresh, 8 chevron down, 9 chevron up, 10 check.
 pub unsafe fn icon(dc: HDC, id: u32, x: i32, y: i32, size: i32, color: COLORREF) {
     let pen = CreatePen(PS_SOLID, (size / 11).max(1), color);
     let old_pen = SelectObject(dc, pen.into());
@@ -960,12 +960,6 @@ pub unsafe fn icon(dc: HDC, id: u32, x: i32, y: i32, size: i32, color: COLORREF)
         let _ = Ellipse(dc, a.x, a.y, b.x + 1, b.y + 1);
     };
     match id {
-        1 => {
-            arc(12.0, 21.0, 16.0, (22.58, 9.0), (1.42, 9.0));
-            arc(12.0, 21.0, 11.0, (19.08, 12.55), (5.0, 12.55));
-            arc(12.0, 21.0, 6.0, (15.48, 16.11), (8.53, 16.11));
-            dot(12.0, 20.0, 1.0);
-        }
         5 => {
             for (a, b, c, d) in [
                 (4.0, 21.0, 4.0, 14.0),
@@ -1131,16 +1125,14 @@ pub unsafe fn static_text(
             glyph(dc, r, kind, ink.color(dark));
             return;
         }
-        Shape::Icon(id, ink) => {
+        Shape::AppIcon => {
             let size = (r.right - r.left).min(r.bottom - r.top);
-            icon(
-                dc,
-                id as u32,
-                r.left + (r.right - r.left - size) / 2,
-                r.top + (r.bottom - r.top - size) / 2,
-                size,
-                ink.color(dark),
-            );
+            if let Ok(instance) = GetModuleHandleW(None)
+                && let Ok(icon) = LoadIconWithScaleDown(Some(instance.into()), APP_ICON, size, size)
+            {
+                let _ = DrawIconEx(dc, r.left, r.top, icon, size, size, 0, None, DI_NORMAL);
+                let _ = DestroyIcon(icon);
+            }
             return;
         }
         Shape::Chip(void) => {

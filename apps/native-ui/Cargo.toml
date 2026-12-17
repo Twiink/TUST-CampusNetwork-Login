@@ -1,5 +1,6 @@
 [package]
 name = "netmate-ui"
+build = "../../tools/native/windows_resources.rs"
 version.workspace = true
 edition.workspace = true
 

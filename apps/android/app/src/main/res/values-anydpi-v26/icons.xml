@@ -1,0 +1,5 @@
+<resources>
+    <color name="netmate_paper">#FFEEDC</color>
+    <!-- Both launcher entries use the system mask, including circular launchers. -->
+    <item name="ic_launcher_round" type="mipmap">@mipmap/ic_launcher</item>
+</resources>
