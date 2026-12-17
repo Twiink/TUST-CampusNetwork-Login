@@ -4,7 +4,7 @@ import NetMateIPC
 // MARK: 关于
 extension App {
     func aboutPage(_ content: NSStackView) {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.2"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.3"
         let hero = vstack(8, in: content)
         hero.alignment = .centerX
         let mark = NSImageView(image: NSApp.applicationIconImage)

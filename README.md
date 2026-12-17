@@ -31,14 +31,14 @@ NetMate 是 TUST 校园网自动认证与 WiFi 连接管理器。2.0 使用系�
 
 ## 下载与安装
 
-正式安装包发布在 [GitHub Releases](https://github.com/Twiink/TUST-CampusNetwork-Login/releases/latest)。2.1.2 提供各平台产物及 `SHA256SUMS` 校验文件：
+正式安装包发布在 [GitHub Releases](https://github.com/Twiink/TUST-CampusNetwork-Login/releases/latest)。2.1.3 提供各平台产物及 `SHA256SUMS` 校验文件：
 
 | 平台              | 安装包                                                                       |
 | ----------------- | ---------------------------------------------------------------------------- |
-| Windows x64/ARM64 | `NetMate-2.1.2-windows-x64.exe`、`NetMate-2.1.2-windows-arm64.exe`           |
-| macOS ARM64       | `NetMate-2.1.2-macos-arm64.dmg`、`NetMate-2.1.2-macos-arm64.zip`             |
-| Linux x64/ARM64   | `NetMate-2.1.2-linux-{x64,arm64}.deb`、`NetMate-2.1.2-linux-{x64,arm64}.rpm` |
-| Android           | `NetMate-2.1.2-android.apk`                                                  |
+| Windows x64/ARM64 | `NetMate-2.1.3-windows-x64.exe`、`NetMate-2.1.3-windows-arm64.exe`           |
+| macOS ARM64       | `NetMate-2.1.3-macos-arm64.dmg`、`NetMate-2.1.3-macos-arm64.zip`             |
+| Linux x64/ARM64   | `NetMate-2.1.3-linux-{x64,arm64}.deb`、`NetMate-2.1.3-linux-{x64,arm64}.rpm` |
+| Android           | `NetMate-2.1.3-android.apk`                                                  |
 
 安装前建议对照 `SHA256SUMS` 校验下载文件。macOS 为 ad-hoc 签名且未公证，Windows 未作 Authenticode 签名，首次运行可能遇到系统信任提示。桌面端内置流式签名更新，更新元数据和校验和使用发布公钥验证；私钥只用于发布流程，不进入程序。
 
@@ -46,7 +46,7 @@ NetMate 是 TUST 校园网自动认证与 WiFi 连接管理器。2.0 使用系�
 
 | 平台    | 安装方式                                                                                              |
 | ------- | ----------------------------------------------------------------------------------------------------- |
-| Linux   | `sudo apt install ./NetMate-2.1.2-linux-x64.deb`，或 `sudo dnf install ./NetMate-2.1.2-linux-x64.rpm` |
+| Linux   | `sudo apt install ./NetMate-2.1.3-linux-x64.deb`，或 `sudo dnf install ./NetMate-2.1.3-linux-x64.rpm` |
 | Windows | 运行对应架构的 `.exe`，按 NSIS 向导完成当前用户安装                                                   |
 | macOS   | 打开 `.dmg` 将 NetMate 拖入“应用程序”，或解压 `.zip` 后运行                                           |
 | Android | 允许安装未知来源应用后打开 `.apk`；正式发行版需使用发布签名                                           |
