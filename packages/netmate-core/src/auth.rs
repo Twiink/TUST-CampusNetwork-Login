@@ -1,17 +1,22 @@
 //! 校园门户客户端与互联网连通性探测。
 //!
-//! 门户实现刻意保持小而确定，原因有三点：
-//! - 请求绑定当前 WiFi 的 IPv4 源地址，避免被 VPN 或上一次选择的接口劫持；
-//! - 禁用代理和重定向，因为强制门户经常返回 302 或登录页，而不是预期 JSONP；
-//! - 响应体按块读取并限制在 8 KiB，恶意或异常门户无法让后台无限分配内存。
+//! 登录、注销和外网探测都绑定当前网络的 IPv4，禁用 HTTP 代理和重定向。
+//! 只有内置探测地址使用兼容 TUN Fake-IP 的解析器，门户始终使用系统解析。
+//! 响应体按块读取并限制在 8 KiB，避免异常响应让后台无限分配内存。
 //!
 //! 所有错误信息只描述用户可采取的动作，不包含 URL、用户名或密码；更底层的
 //! 错误也不会直接透传，避免凭据随日志或界面文本泄漏。
 
+mod probe;
+
 use crate::model::{Account, Network};
 use anyhow::{Result, bail};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use std::{sync::Mutex, time::Duration};
+use std::{
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 /// 连通性检查地址。
 ///
@@ -27,6 +32,7 @@ pub const PROBES: [&str; 3] = [
 #[derive(Clone)]
 pub struct Portal {
     client: reqwest::Client,
+    probe_client: reqwest::Client,
 }
 
 /// 当前网络专用、绑定源地址的客户端池。
@@ -60,19 +66,28 @@ impl Portal {
     /// `no_proxy` 是刻意设置：用户级 HTTP 代理会把校园门户请求转发到别处，
     /// 既可能绕过校园网策略，也会让 204 探测得到错误结果。重定向策略设为
     /// `none`，这样 302 会原样暴露为失败，而不是被悄悄跟随到登录页。
-    pub fn new(ip: Option<std::net::IpAddr>) -> Result<Self> {
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(1)
-            .user_agent("NetMate/2.0");
-        if let Some(ip) = ip {
-            builder = builder.local_address(ip)
-        }
+    pub fn new(ip: Option<IpAddr>) -> Result<Self> {
+        let builder = || {
+            reqwest::Client::builder()
+                .local_address(ip)
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(10))
+                .pool_max_idle_per_host(1)
+                .user_agent("NetMate/2.0")
+        };
+        let client = builder().build()?;
+        let probe_client = if matches!(ip, Some(IpAddr::V4(_))) {
+            builder()
+                .dns_resolver(Arc::new(probe::ProbeResolver(client.clone())))
+                .build()?
+        } else {
+            client.clone()
+        };
         Ok(Self {
-            client: builder.build()?,
+            client,
+            probe_client,
         })
     }
 
@@ -83,7 +98,13 @@ impl Portal {
     pub async fn online(&self, urls: &[String]) -> bool {
         let mut pending = FuturesUnordered::new();
         for url in urls {
-            let request = self.client.get(url).timeout(Duration::from_secs(3));
+            // 只允许内置探测地址触发公共 DNS 查询。解析和 HTTP 共用 3 秒预算。
+            let client = if PROBES.contains(&url.as_str()) {
+                &self.probe_client
+            } else {
+                &self.client
+            };
+            let request = client.get(url).timeout(Duration::from_secs(3));
             pending.push(async move { request.send().await.is_ok_and(|r| r.status() == 204) });
         }
         while let Some(ok) = pending.next().await {
@@ -249,6 +270,50 @@ pub fn parse_login(body: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct OfflineDns(AtomicUsize);
+
+    impl reqwest::dns::Resolve for OfflineDns {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Err("offline".into()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn only_builtin_probes_use_the_fake_ip_resolver() {
+        let direct = Arc::new(OfflineDns::default());
+        let probes = Arc::new(OfflineDns::default());
+        let client = |dns| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .dns_resolver(dns)
+                .build()
+                .unwrap()
+        };
+        let portal = Portal {
+            client: client(direct.clone()),
+            probe_client: client(probes.clone()),
+        };
+        let account = Account {
+            server_url: "http://portal.example".into(),
+            ..Account::default()
+        };
+        let network = Network {
+            ipv4: Some("127.0.0.1".into()),
+            ..Network::default()
+        };
+        assert!(portal.login(&account, &network).await.is_err());
+        assert!(portal.logout(&account.server_url).await.is_err());
+        assert!(!portal.online(&[format!("{}?custom", PROBES[0])]).await);
+        assert_eq!(probes.0.load(Ordering::Relaxed), 0);
+        assert_eq!(direct.0.load(Ordering::Relaxed), 3);
+        assert!(!portal.online(&PROBES.map(String::from)).await);
+        assert_eq!(probes.0.load(Ordering::Relaxed), PROBES.len());
+    }
+
     #[test]
     fn exact_portal_protocol() {
         for (isp, suffix) in [

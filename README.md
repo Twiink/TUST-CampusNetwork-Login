@@ -170,7 +170,7 @@ UI 启动
 
 ## 认证与恢复
 
-认证核心是 `packages/netmate-core/src/recovery.rs` 中的状态机。一次恢复会先读取系统网络快照，再按 WiFi 规则选出候选网络：
+认证核心是 `packages/netmate-core/src/recovery/mod.rs` 中的状态机。一次恢复会先读取系统网络快照，再按 WiFi 规则选出候选网络：
 
 ```text
 读取网络快照
@@ -189,6 +189,7 @@ UI 启动
 关键行为：
 
 - 互联网探测并发请求三个 `generate_204` 地址，任意一个返回 204 即视为在线。
+- 桌面端使用当前网络的 IPv4 进行探测。如果系统为某个内置探测域名返回的 IPv4 全部落在常见的 TUN Fake-IP 网段 `198.18.0.0/15`，NetMate 会通过 HTTPS 向阿里公共 DNS（`223.5.5.5`）查询该域名的真实 IPv4。查询和探测共用 3 秒超时。门户登录和注销仍使用系统解析，公共 DNS 查询不包含门户地址或账号信息。
 - 已配置的 WiFi 以规则中的 `requiresAuth` 为准；未配置的 TUST/CU_TUST 且 IPv4 为 `10.x` 的网络按校园网处理。
 - 同一 SSID 存在多条规则时，BSSID/安全类型更具体的规则优先；规则中的关联账号保持用户排列顺序，关联账号为空时才回退到当前账号。
 - 认证接口为门户的 `/eportal/portal/login`，按运营商追加 `@cmcc`、`@unicom`、`@telecom`，返回 JSON/JSONP 的 `status == 1` 或“已经在线”都算成功。
