@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-agent"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-cli"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-core"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-ipc"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "anyhow",
  "libc",
@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-platform"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "libc",
  "objc2",
@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "netmate-ui"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "anyhow",
  "async-channel",
