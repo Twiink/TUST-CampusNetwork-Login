@@ -36,7 +36,7 @@ extension App {
     func render() {
         let offset = renderedPage == page ? (pageScroll?.contentView.bounds.origin.y ?? 0) : 0
         logRequest += 1; entries = []; table = nil; logCount = nil; logEmpty = nil
-        home = nil; homeSignature = ""; countdowns = []; updateLabel = nil; updateActions = nil
+        home = nil; campusPanoramaView = nil; homeSignature = ""; countdowns = []; updateLabel = nil; updateActions = nil
         changeHandlers = [:]; pageScroll = nil
         wifiQuickAdd = nil; wifiQuickIdentity = nil
         pageHost.subviews.forEach { $0.removeFromSuperview() }
@@ -320,6 +320,7 @@ extension App {
         if wifi { metricStrip(n, in: home) }
         switcher(current: rule, in: home)
         if wifi { wifiDetails(n, in: home) } else if heartbeatOn { heartbeatPaused(in: home) }
+        campusPanorama(in: home)
         startTicking()
     }
 
@@ -434,6 +435,23 @@ extension App {
             let row = hairRow(in: c, .vertical, padding: insets(10, 0))
             text(notes.joined(separator: "\n"), in: row.content, size: 12, color: NetMateColors.secondary)
         }
+    }
+    /// Wide hand-painted campus banner shared with the GTK and Android home pages.
+    func campusPanorama(in parent: NSStackView) {
+        let imageName = NetMateColors.isDark(window.effectiveAppearance)
+            ? "NetMateCampusPanoramaNight" : "NetMateCampusPanorama"
+        guard let image = NSImage(named: imageName) else { return }
+        let view = NSImageView(image: image)
+        view.imageScaling = .scaleAxesIndependently
+        view.imageAlignment = .alignCenter
+        view.setAccessibilityElement(true)
+        view.setAccessibilityLabel("校园湖畔水彩插画")
+        view.setContentHuggingPriority(.required, for: .vertical)
+        view.setContentCompressionResistancePriority(.required, for: .vertical)
+        view.heightAnchor.constraint(equalToConstant: 156).isActive = true
+        campusPanoramaView = view
+        parent.addArrangedSubview(view)
+        fillWidth(view, parent)
     }
     func heartbeatPaused(in parent: NSStackView) {
         let (c, _) = panel("心跳检测 (已暂停)", in: parent)

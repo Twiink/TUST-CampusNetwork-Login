@@ -320,6 +320,10 @@ class MainActivity : Activity() {
             setTextColor(appearance.text);typeface=appearance.weight(800)
             setCompoundDrawablesRelativeWithIntrinsicBounds(null,null,null,null)
         }
+        findViewById<ImageView>(R.id.brand_mark).setImageResource(R.drawable.netmate_mark_inkwash)
+        findViewById<ImageView>(R.id.campus_panorama)?.setImageResource(
+            if(darkMode) R.drawable.netmate_campus_panorama_night else R.drawable.netmate_campus_panorama_day
+        )
         val toggle=findViewById<DayNightToggle>(R.id.appearance_toggle)
         toggle.setNight(darkMode,animate);toggle.contentDescription=if(darkMode)"切换至白天模式"else"切换至黑夜模式"
         findViewById<TextView>(R.id.page_title).setTextColor(appearance.text);feedback.setTextColor(appearance.secondary)

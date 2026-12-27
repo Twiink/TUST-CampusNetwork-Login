@@ -110,6 +110,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     // 首页使用 renderedPage/homeSignature 判断是否需要重建或原地更新；
     // 倒计时视图与 timer 分开保存，避免每秒刷新都重建整张卡片。
     var home: NSStackView?
+    weak var campusPanoramaView: NSImageView?
     var homeSignature = ""
     /// Countdown views; `true` reads the heartbeat deadline, `false` the retry deadline.
     var countdowns = [(NSView, NSTextField, Bool)]()
@@ -176,6 +177,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.5"
         let brand = hstack(8, in: dockStack, fill: true)
         brand.addArrangedSubview(dockLed)
+        if let mark = NSImage(named: "NetMateMarkInkWash") {
+            let markView = NSImageView(image: mark)
+            markView.imageScaling = .scaleProportionallyUpOrDown
+            markView.setContentHuggingPriority(.required, for: .horizontal)
+            markView.widthAnchor.constraint(equalToConstant: 28).isActive = true
+            markView.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            brand.addArrangedSubview(markView)
+        }
         tag("NetMate", in: brand, size: 16, weight: .bold, color: NetMateColors.text)
         spacer(in: brand)
         label("v\(version)", in: brand, size: 11, color: NetMateColors.faint, mono: true)
@@ -298,6 +307,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         let dark = !NetMateColors.isDark(window.effectiveAppearance)
         UserDefaults.standard.set(dark ? "dark" : "light", forKey: "netmate.appearance")
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); themeSwitch.dark = dark
+        campusPanoramaView?.image = NSImage(named: dark ? "NetMateCampusPanoramaNight" : "NetMateCampusPanorama")
         func invalidate(_ view: NSView) { view.needsDisplay = true; view.subviews.forEach(invalidate) }
         if let root = window.contentView { invalidate(root) }
         for sheet in window.sheets { if let view = sheet.contentView { invalidate(view) } }

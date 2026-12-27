@@ -819,8 +819,9 @@ pub(super) unsafe fn home_page(h: HWND) {
     list.sort_by_key(|w| w.priority);
     y = switcher(h, 0, y, CW, &snapshot, &list, rule.as_ref());
     if wifi {
-        details(h, 0, y, CW, &snapshot, &config);
+        y = details(h, 0, y, CW, &snapshot, &config);
     } else if heartbeat_on {
-        heartbeat_paused(h, 0, y, CW);
+        y = heartbeat_paused(h, 0, y, CW);
     }
+    surface(0, y + 8, CW, 156, Surface::Panorama);
 }

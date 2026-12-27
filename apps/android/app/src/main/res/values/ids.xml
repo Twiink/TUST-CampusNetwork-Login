@@ -1,4 +1,6 @@
 <resources>
     <!-- Runnable that repaints a view with the current day/night palette. -->
     <item name="painter" type="id" />
+    <item name="brand_mark" type="id" />
+    <item name="campus_panorama" type="id" />
 </resources>

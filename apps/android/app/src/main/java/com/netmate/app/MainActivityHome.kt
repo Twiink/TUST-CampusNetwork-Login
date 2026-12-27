@@ -246,13 +246,26 @@ internal fun MainActivity.updateStatus(){
     recoveryFailures(body,progress)
     if(branch=="offline"){
         if(config.optBoolean("heartbeatEnabled",true))section(body,"心跳检测 (已暂停)").sectionNote("当前未连接 WiFi，心跳检测功能暂停。连接到 WiFi 后将自动恢复检测。")
+        campusPanorama(body)
     }else{
         metrics(body,network)
         wifiList(body,rule)
         details(body,network,if(branch=="full")account else null)
+        campusPanorama(body)
         return
     }
     wifiList(body,rule)
+}
+
+/** Hand-painted campus panorama shared by the desktop home pages. */
+internal fun MainActivity.campusPanorama(parent:LinearLayout){
+    val image=ImageView(this).apply{
+        id=R.id.campus_panorama
+        contentDescription="校园湖畔水彩插画"
+        scaleType=ImageView.ScaleType.CENTER_CROP
+        setImageResource(if(darkMode)R.drawable.netmate_campus_panorama_night else R.drawable.netmate_campus_panorama_day)
+    }
+    parent.addView(image,LinearLayout.LayoutParams(-1,dp(156)).apply{topMargin=dp(8)})
 }
 
 internal fun MainActivity.pauseBanner(parent:LinearLayout,resume:()->Unit){
@@ -281,7 +294,18 @@ internal fun MainActivity.metrics(body:LinearLayout,network:JSONObject){
     fun cell(parent:LinearLayout,label:String,weight:Float=1f):LinearLayout{
         val divided=parent.childCount>0
         val cell=parent.box(params=LinearLayout.LayoutParams(0,-1,weight)).apply{setPadding(if(divided)dp(14) else 0,dp(10),dp(8),dp(12));if(divided)themed{background=appearance.startLine()}}
-        cell.text(label,11.5f,500){appearance.faint}.apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END};return cell
+        val head=cell.box(false)
+        val iconRes=when(label){
+            "信号强度"->R.drawable.netmate_metric_wifi_inkwash
+            "协商速率"->R.drawable.netmate_metric_speed_inkwash
+            "频段"->R.drawable.netmate_metric_radio_inkwash
+            "外网状态"->R.drawable.netmate_metric_globe_inkwash
+            else->0
+        }
+        if(iconRes!=0)head.addView(ImageView(this).apply{
+            setImageResource(iconRes);contentDescription=label;scaleType=ImageView.ScaleType.CENTER_INSIDE
+        },LinearLayout.LayoutParams(dp(24),dp(24)).apply{marginEnd=dp(5)})
+        head.text(label,11.5f,500){appearance.faint}.apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END};return cell
     }
     fun gradeColor(word:String):()->Int={when(word){"优秀","良好"->appearance.success;"一般","较差"->appearance.warning;else->appearance.danger}}
     fun value(cell:LinearLayout,main:String,grade:String?,color:()->Int={appearance.text}):Pair<TextView,TextView?>{

@@ -332,6 +332,8 @@ pub enum Surface {
     Back(u8),
     /// The magnetic stripe at the foot of the face; the fill is the retry progress in permille.
     Stripe(u16),
+    /// Wide hand-painted campus panorama at the bottom of the home page.
+    Panorama,
 }
 pub unsafe fn system_dark() -> bool {
     let mut light = 1u32;
@@ -626,6 +628,7 @@ impl Backdrop<'_> {
                         blend(WHITE, self.window_at(x, y, index), 0.08)
                     }
                 }
+                Surface::Panorama => p.ground,
             };
         }
         if x < scale(RAIL, self.dpi) as f64 {
@@ -842,7 +845,66 @@ unsafe fn surface(dc: HDC, r: RECT, kind: Surface, p: Palette, dpi: u32, behind:
             }
             let _ = RestoreDC(dc, saved);
         }
+        Surface::Panorama => unreachable!("panorama is painted by background"),
     }
+}
+
+/// Paints the cropped 24-bit BMP panorama without adding a runtime image decoder
+/// dependency to the native Win32 client. The BMPs are pre-cropped to the same
+/// wide band used by the GTK, AppKit, and Android implementations.
+unsafe fn campus_panorama(dc: HDC, r: RECT, dark: bool) {
+    let bytes: &'static [u8] = if dark {
+        include_bytes!("../../../../assets/branding/netmate-campus-panorama-night.bmp")
+    } else {
+        include_bytes!("../../../../assets/branding/netmate-campus-panorama-day.bmp")
+    };
+    if bytes.len() < 54 || r.right <= r.left || r.bottom <= r.top {
+        return;
+    }
+    let read_u16 =
+        |offset: usize| -> u16 { u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) };
+    let read_u32 = |offset: usize| -> u32 {
+        u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ])
+    };
+    let bits_offset = read_u32(10) as usize;
+    let width = read_u32(18) as i32;
+    let height = read_u32(22) as i32;
+    if bits_offset >= bytes.len() || width <= 0 || height <= 0 || read_u16(28) != 24 {
+        return;
+    }
+    let bits = &bytes[bits_offset..];
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: height,
+            biPlanes: 1,
+            biBitCount: 24,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let _ = StretchDIBits(
+        dc,
+        r.left,
+        r.top,
+        r.right - r.left,
+        r.bottom - r.top,
+        0,
+        0,
+        width,
+        height,
+        Some(bits.as_ptr().cast()),
+        &info,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
 }
 /// The window background: ground, the rail with its hairlines, then every surface in creation
 /// order.
@@ -932,6 +994,10 @@ pub unsafe fn background(
         } else {
             p.ground
         };
+        if matches!(kind, Surface::Panorama) {
+            campus_panorama(dc, r, dark);
+            continue;
+        }
         surface(dc, r, *kind, p, dpi, behind);
     }
 }

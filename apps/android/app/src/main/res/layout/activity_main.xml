@@ -9,6 +9,9 @@
             android:layout_width="match_parent" android:layout_height="wrap_content">
             <View android:id="@+id/dock_led" android:layout_width="18dp" android:layout_height="18dp"
                 android:layout_marginEnd="6dp" android:importantForAccessibility="no" />
+            <ImageView android:id="@+id/brand_mark" android:layout_width="30dp" android:layout_height="30dp"
+                android:layout_marginEnd="6dp" android:contentDescription="NetMate 手绘网络标记"
+                android:scaleType="centerInside" android:src="@drawable/netmate_mark_inkwash" />
             <TextView android:id="@+id/brand" android:layout_width="0dp" android:layout_weight="1"
                 android:layout_height="wrap_content" android:text="NetMate" android:textSize="17sp" android:textFontWeight="800"
                 android:gravity="center_vertical" android:importantForAccessibility="no" />

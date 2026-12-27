@@ -314,6 +314,18 @@ pub(super) fn refresh_dock(state: &Rc<RefCell<Ui>>) {
 
     dock_led.set_css_classes(&["dock-led", tone]);
 
+    let status_row = row(&dock_body, 8);
+    status_row.add_css_class("dock-status");
+    let status_dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    status_dot.set_size_request(8, 8);
+    status_dot.set_valign(gtk::Align::Center);
+    status_dot.add_css_class("dock-status-dot");
+    status_dot.add_css_class(tone);
+    status_row.append(&status_dot);
+    let status_label = text(&status_row, &state_text, &["dock-status-label", tone]);
+    status_label.set_wrap(false);
+    status_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+
     // 1. Master Breaker Slab
     let slab = column(&dock_body, 14, &["breaker"]);
     let top = row(&slab, 10);
@@ -322,9 +334,6 @@ pub(super) fn refresh_dock(state: &Rc<RefCell<Ui>>) {
     let ssid_lbl = text(&titles, &ssid_display, &["breaker-ssid"]);
     ssid_lbl.set_wrap(false);
     ssid_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let state_lbl = text(&titles, &state_text, &["breaker-state", tone]);
-    state_lbl.set_wrap(false);
-    state_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
 
     // 4-bar miniature signal indicator
     let bars_box = gtk::Box::new(gtk::Orientation::Horizontal, 3);
@@ -690,7 +699,45 @@ pub(super) fn refresh_home(state: &Rc<RefCell<Ui>>) {
         heartbeat_paused(&home);
     }
 
+    let dark = state.borrow().window.has_css_class("dark");
+    campus_panorama(&home, dark);
+
     start_ticking(state);
+}
+
+/// Hand-inked campus panorama anchored at the bottom of the home page.
+/// The PNG is embedded so packaged binaries do not depend on the checkout path.
+fn campus_panorama(parent: &gtk::Box, dark: bool) {
+    let png = if dark {
+        glib::Bytes::from_static(include_bytes!(
+            "../../../../assets/branding/netmate-campus-panorama-inkwash-night-wide.png"
+        ))
+    } else {
+        glib::Bytes::from_static(include_bytes!(
+            "../../../../assets/branding/netmate-campus-panorama-inkwash-wide.png"
+        ))
+    };
+    let Ok(texture) = gtk::gdk::Texture::from_bytes(&png) else {
+        return;
+    };
+    let picture = gtk::Picture::for_paintable(&texture);
+    picture.set_alternative_text(Some("校园湖畔水彩插画"));
+    picture.set_content_fit(gtk::ContentFit::Cover);
+    picture.set_can_shrink(true);
+    picture.set_hexpand(true);
+    picture.set_vexpand(true);
+
+    // Keep the panorama compact at the bottom of the page. The frame supplies
+    // a wide crop so the illustration fills its band without creating a tall
+    // natural-height gap below the interface details.
+    let frame = gtk::AspectFrame::new(0.5, 0.5, 6.2, false);
+    frame.set_hexpand(true);
+    frame.set_halign(gtk::Align::Fill);
+    frame.set_height_request(156);
+    frame.set_vexpand(false);
+    frame.add_css_class("campus-panorama");
+    frame.set_child(Some(&picture));
+    parent.append(&frame);
 }
 
 pub(super) fn pause_banner(state: &Rc<RefCell<Ui>>, parent: &gtk::Box, config: &Value) {
@@ -754,13 +801,47 @@ pub(super) fn strip_cell(strip: &gtk::Box, title: &str) -> (gtk::Box, gtk::Box) 
     if strip.first_child().is_some() {
         c.add_css_class("divided");
     }
-    text(&c, title, &["metric-title"]);
+    let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    title_row.set_valign(gtk::Align::Center);
+    if let Some(icon) = metric_icon(title) {
+        title_row.append(&icon);
+    }
+    let title_label = text(&title_row, title, &["metric-title"]);
+    title_label.set_wrap(false);
+    title_label.set_hexpand(true);
+    c.append(&title_row);
     let value = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     c.append(&value);
     let sub = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     c.append(&sub);
     strip.append(&c);
     (value, sub)
+}
+
+fn metric_icon(title: &str) -> Option<gtk::Picture> {
+    let bytes: &'static [u8] = match title {
+        "信号强度" => {
+            include_bytes!("../../../../assets/branding/netmate-metric-wifi-inkwash.png")
+        }
+        "协商速率" => {
+            include_bytes!("../../../../assets/branding/netmate-metric-speed-inkwash.png")
+        }
+        "无线信道" => {
+            include_bytes!("../../../../assets/branding/netmate-metric-radio-inkwash.png")
+        }
+        "外网状态" => {
+            include_bytes!("../../../../assets/branding/netmate-metric-globe-inkwash.png")
+        }
+        _ => return None,
+    };
+    let texture = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(bytes)).ok()?;
+    let icon = gtk::Picture::for_paintable(&texture);
+    icon.set_content_fit(gtk::ContentFit::Contain);
+    icon.set_can_shrink(true);
+    icon.set_size_request(48, 42);
+    icon.set_valign(gtk::Align::Center);
+    icon.add_css_class("metric-icon");
+    Some(icon)
 }
 
 pub(super) fn metric_strip(
@@ -893,15 +974,23 @@ pub(super) fn wifi_details(
         .channel
         .map(|c| c.to_string())
         .unwrap_or_else(|| "未知".into());
-    for (key, value, mono) in [
+    let grid = gtk::Grid::new();
+    grid.add_css_class("kv-grid");
+    grid.set_hexpand(true);
+    grid.set_column_homogeneous(true);
+    grid.set_column_spacing(28);
+    for (idx, (key, value, mono)) in [
         ("WiFi 名称", unknown(&n.ssid), false),
         ("IPv4 地址", unknown(&n.ipv4), true),
         ("IPv6 地址", unknown(&n.ipv6), true),
         ("BSSID", unknown(&n.bssid), true),
         ("WiFi 信道", channel, true),
         ("安全类型", unknown(&n.security), false),
-    ] {
-        let line = row(&c, 16);
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         line.add_css_class("kv");
         let k = text(&line, key, &["kv-key"]);
         k.set_wrap(false);
@@ -917,7 +1006,9 @@ pub(super) fn wifi_details(
         if mono {
             v.add_css_class("mono");
         }
+        grid.attach(&line, (idx / 3) as i32, (idx % 3) as i32, 1, 1);
     }
+    c.append(&grid);
     if config["settings"]["enableHeartbeat"] != true {
         return;
     }

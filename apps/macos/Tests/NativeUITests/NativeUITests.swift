@@ -27,6 +27,7 @@ final class NativeUITests: XCTestCase {
                         app.buttons[page].click()
                         let control=app.descendants(matching:.any).matching(identifier:ready).firstMatch
                         XCTAssertTrue(control.waitForExistence(timeout:5))
+                        if page == "运行状态" { XCTAssertTrue(app.images["校园湖畔水彩插画"].waitForExistence(timeout:5)) }
                         let image=XCTAttachment(screenshot:app.screenshot());image.name="\(theme)-\(page)";image.lifetime = .keepAlways;add(image)
                     }
                 }

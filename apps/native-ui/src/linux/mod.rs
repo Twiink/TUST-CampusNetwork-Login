@@ -117,7 +117,7 @@ pub fn run() {
         // =====================================================================
         let dock = gtk::Box::new(gtk::Orientation::Vertical, 16);
         dock.add_css_class("dock");
-        dock.set_width_request(316);
+        dock.set_width_request(340);
         dock.set_hexpand(false);
 
         let brand = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -127,6 +127,17 @@ pub fn run() {
         dock_led.set_size_request(9, 9);
         dock_led.set_valign(gtk::Align::Center);
         brand.append(&dock_led);
+        let brand_texture = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(
+            include_bytes!("../../../../assets/branding/netmate-mark-inkwash.png"),
+        ))
+        .expect("embedded NetMate brand mark");
+        let brand_mark = gtk::Picture::for_paintable(&brand_texture);
+        brand_mark.set_content_fit(gtk::ContentFit::Contain);
+        brand_mark.set_can_shrink(true);
+        brand_mark.set_size_request(30, 26);
+        brand_mark.set_valign(gtk::Align::Center);
+        brand_mark.add_css_class("brand-mark");
+        brand.append(&brand_mark);
         let brand_name = text(&brand, "NetMate", &["brand-name"]);
         brand_name.set_valign(gtk::Align::Center);
         brand_name.set_wrap(false);
@@ -139,6 +150,20 @@ pub fn run() {
         brand_ver.set_valign(gtk::Align::Center);
         brand_ver.set_wrap(false);
         dock.append(&brand);
+
+        let pass_texture = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(
+            include_bytes!("../../../../assets/branding/netmate-icon-inkwash-option-02-pass.png"),
+        ))
+        .expect("embedded NetMate campus pass illustration");
+        let dock_hero = gtk::Picture::for_paintable(&pass_texture);
+        dock_hero.set_alternative_text(Some("NetMate 校园通行卡与网线插画"));
+        dock_hero.set_content_fit(gtk::ContentFit::Contain);
+        dock_hero.set_can_shrink(true);
+        dock_hero.set_hexpand(true);
+        dock_hero.set_halign(gtk::Align::Fill);
+        dock_hero.set_size_request(-1, 164);
+        dock_hero.add_css_class("dock-hero");
+        dock.append(&dock_hero);
 
         let dock_body = gtk::Box::new(gtk::Orientation::Vertical, 14);
         dock.append(&dock_body);
@@ -205,7 +230,7 @@ pub fn run() {
         workspace.set_vexpand(true);
         workspace.add_css_class("workspace");
 
-        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 36);
         tabs.add_css_class("work-tabs");
         workspace.append(&tabs);
 
@@ -293,23 +318,27 @@ pub fn run() {
         let area = drawing.downgrade();
         let css_provider = provider.clone();
         appearance.connect_toggled(move |toggle| {
-            let Some(ui) = weak.upgrade() else { return };
+            let Some(state) = weak.upgrade() else { return };
             let dark = toggle.is_active();
             css_provider.load_from_data(&render_stylesheet(dark));
-            let ui = ui.borrow();
-            if dark {
-                ui.window.add_css_class("dark");
-            } else {
-                ui.window.remove_css_class("dark");
-            }
-            if let Some(settings) = gtk::Settings::default() {
-                settings.set_gtk_application_prefer_dark_theme(dark);
+            {
+                let ui = state.borrow();
+                if dark {
+                    ui.window.add_css_class("dark");
+                } else {
+                    ui.window.remove_css_class("dark");
+                }
+                if let Some(settings) = gtk::Settings::default() {
+                    settings.set_gtk_application_prefer_dark_theme(dark);
+                }
             }
             theme_accessibility(toggle, dark);
             if let Some(area) = area.upgrade() {
                 anim.borrow_mut().night = dark;
                 animate_toggle(&anim, &area);
             }
+            state.borrow_mut().home_signature.clear();
+            refresh_home(&state);
             crate::theme::save_later(dark, client::report);
         });
 
@@ -676,38 +705,38 @@ fn on_reply(state: &Rc<RefCell<Ui>>, command: Command, value: Value) {
 /// 将 `netmate.css` 中的颜色 token 展开为具体色值，兼容 GTK 4.10+。
 fn render_stylesheet(dark: bool) -> String {
     const TOKENS: [(&str, &str, &str); 23] = [
-        ("var(--ground)", "#ffffff", "#121418"),
-        ("var(--dock)", "#ecedf0", "#0b0d10"),
-        ("var(--dock-card)", "#ffffff", "#16191f"),
-        ("var(--dock-border)", "#d9dce2", "#232832"),
-        ("var(--field)", "#f6f7f9", "#181b21"),
-        ("var(--line)", "#e6e8ec", "#21252e"),
-        ("var(--ink)", "#111317", "#f0f2f5"),
-        ("var(--text)", "#111317", "#f0f2f5"),
-        ("var(--text-2)", "#5a606d", "#959ca9"),
-        ("var(--faint)", "#8d94a2", "#5e6573"),
-        ("var(--primary)", "#14161a", "#f0f2f5"),
-        ("var(--on-primary)", "#ffffff", "#111317"),
-        ("var(--ok)", "#0f9d58", "#34d399"),
+        ("var(--ground)", "#fbf5eb", "#1b2a3b"),
+        ("var(--dock)", "#f1e5d5", "#172435"),
+        ("var(--dock-card)", "#fffaf1", "#243448"),
+        ("var(--dock-border)", "#cbb7a2", "#566579"),
+        ("var(--field)", "#f7ecdc", "#223246"),
+        ("var(--line)", "#cdb9a4", "#4a5b70"),
+        ("var(--ink)", "#2b2926", "#f5ede0"),
+        ("var(--text)", "#2b2926", "#f5ede0"),
+        ("var(--text-2)", "#655d54", "#c3c9d1"),
+        ("var(--faint)", "#958a7e", "#92a3b4"),
+        ("var(--primary)", "#e88836", "#e69142"),
+        ("var(--on-primary)", "#fffaf1", "#172435"),
+        ("var(--ok)", "#557f45", "#a9d56f"),
         (
             "var(--ok-soft)",
-            "rgba(15, 157, 88, 0.11)",
-            "rgba(52, 211, 153, 0.14)",
+            "rgba(85, 127, 69, 0.14)",
+            "rgba(169, 213, 111, 0.16)",
         ),
-        ("var(--warn)", "#d97706", "#fbbf24"),
+        ("var(--warn)", "#c8752b", "#e9a64e"),
         (
             "var(--warn-soft)",
-            "rgba(217, 119, 6, 0.12)",
-            "rgba(251, 191, 36, 0.14)",
+            "rgba(200, 117, 43, 0.14)",
+            "rgba(233, 166, 78, 0.16)",
         ),
-        ("var(--bad)", "#d92d20", "#f87171"),
+        ("var(--bad)", "#b74d3d", "#ea8c7d"),
         (
             "var(--bad-soft)",
-            "rgba(217, 45, 32, 0.10)",
-            "rgba(248, 113, 113, 0.14)",
+            "rgba(183, 77, 61, 0.11)",
+            "rgba(234, 140, 125, 0.15)",
         ),
-        ("var(--breaker-on)", "#15181d", "#232833"),
-        ("var(--breaker-off)", "#dce0e7", "#171a20"),
+        ("var(--breaker-on)", "#6d8b9d", "#344b60"),
+        ("var(--breaker-off)", "#d7e3e7", "#344557"),
         (
             "var(--focus-ring)",
             "rgba(17, 19, 23, 0.14)",
@@ -737,7 +766,7 @@ mod tests {
 
     #[test]
     fn stylesheet_resolves_all_tokens_for_gtk4_compat() {
-        for (dark, expected_ground) in [(false, "#ffffff"), (true, "#121418")] {
+        for (dark, expected_ground) in [(false, "#fbf5eb"), (true, "#1b2a3b")] {
             let css = render_stylesheet(dark);
             assert!(
                 !css.contains("var(--"),

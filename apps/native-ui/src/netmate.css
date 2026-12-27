@@ -1166,6 +1166,250 @@ window.netmate {
 window.netmate.dialog .dialog-body {
   padding: 24px 28px;
 }
+
+/* =========================================================================
+   Ink-wash campus skin
+   ========================================================================= */
+.netmate,
+.netmate.dark {
+  font-family: 'Noto Sans CJK SC', 'Noto Sans SC', 'PingFang SC',
+    'Microsoft YaHei UI', sans-serif;
+}
+.netmate .dock {
+  padding: 22px 20px 18px;
+  background-color: var(--dock);
+  border-right: 1px solid var(--dock-border);
+  box-shadow: 5px 0 18px rgba(74, 52, 32, 0.05);
+}
+.netmate.dark .dock {
+  box-shadow: 5px 0 18px rgba(0, 0, 0, 0.18);
+}
+.netmate .dock-brand {
+  min-height: 34px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.netmate .dock-hero {
+  min-height: 164px;
+  margin: 8px 0 0;
+  opacity: 0.96;
+}
+.netmate.dark .dock-hero {
+  opacity: 0.88;
+}
+.netmate .brand-mark {
+  margin-left: 1px;
+  margin-right: 1px;
+}
+.netmate .brand-name,
+.netmate .page-title,
+.netmate .panel-title,
+.netmate .sec-title,
+.netmate .home-notice-title,
+.netmate .wifi-row-name {
+  font-family: 'AR PL UKai CN', 'Noto Serif CJK SC', serif;
+}
+.netmate .brand-name {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+.netmate .brand-ver {
+  color: var(--text-2);
+}
+.netmate .dock-body {
+  padding-top: 2px;
+}
+.netmate .breaker,
+.netmate .dock-mini {
+  border-radius: 11px;
+  border: 1px solid var(--dock-border);
+  box-shadow: 0 3px 10px var(--card-shadow);
+}
+.netmate .breaker {
+  padding: 16px;
+  background-color: var(--dock-card);
+}
+.netmate .breaker-ssid {
+  font-size: 20px;
+  letter-spacing: 0;
+}
+.netmate .dock-mini {
+  padding: 12px 14px;
+  background-color: rgba(255, 250, 241, 0.48);
+}
+.netmate.dark .dock-mini {
+  background-color: rgba(36, 52, 72, 0.64);
+}
+.netmate .dock-foot {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.netmate .dock-status {
+  min-height: 28px;
+  padding: 1px 6px 0;
+}
+.netmate .dock-status-dot {
+  min-width: 8px;
+  min-height: 8px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background-color: var(--faint);
+}
+.netmate .dock-status-dot.ok {
+  background-color: var(--ok);
+}
+.netmate .dock-status-dot.warn {
+  background-color: var(--warn);
+}
+.netmate .dock-status-dot.bad {
+  background-color: var(--bad);
+}
+.netmate .dock-status-label {
+  font-family: 'AR PL UKai CN', 'Noto Serif CJK SC', serif;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+.netmate .dock-status-label.ok {
+  color: var(--ok);
+}
+.netmate .dock-status-label.warn {
+  color: var(--warn);
+}
+.netmate .dock-status-label.bad {
+  color: var(--bad);
+}
+.netmate .rail-caption {
+  font-family: 'Noto Serif CJK SC', 'AR PL UKai CN', serif;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.netmate .workspace {
+  background-color: var(--ground);
+}
+.netmate .work-tabs {
+  min-height: 62px;
+  padding: 0 32px;
+  background-color: rgba(255, 250, 241, 0.42);
+  border-bottom: 1px solid var(--line);
+}
+.netmate.dark .work-tabs {
+  background-color: rgba(27, 42, 59, 0.56);
+}
+.netmate button.toggle.navigation,
+.netmate.dark button.toggle.navigation {
+  min-height: 61px;
+  padding: 0 5px;
+  color: var(--text-2);
+  font-family: 'Noto Serif CJK SC', 'AR PL UKai CN', serif;
+  font-size: 15px;
+  font-weight: 600;
+}
+.netmate button.toggle.navigation:checked,
+.netmate.dark button.toggle.navigation:checked {
+  color: var(--text);
+  border-bottom: 3px solid var(--primary);
+  font-weight: 800;
+}
+.netmate .main-content {
+  padding: 24px 32px 18px;
+}
+.netmate .page-content {
+  padding-bottom: 2px;
+}
+.netmate .sec,
+.netmate .home-notice {
+  border-radius: 0;
+  background-color: transparent;
+}
+.netmate .panel-head,
+.netmate .sec-title {
+  min-height: 34px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+}
+.netmate .panel-title,
+.netmate .sec-title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0;
+  color: var(--text);
+  padding-bottom: 3px;
+  border-bottom: 3px solid var(--primary);
+}
+.netmate .metrics {
+  padding: 16px 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+.netmate .strip-cell {
+  min-height: 90px;
+  padding: 0 18px;
+}
+.netmate .strip-cell:first-child {
+  padding-left: 0;
+}
+.netmate .strip-cell.divided {
+  border-left: 1px solid var(--line);
+}
+.netmate .metric-title,
+.netmate .metric-grade {
+  color: var(--text-2);
+}
+.netmate .metric-title {
+  font-size: 12px;
+}
+.netmate .metric-icon {
+  min-width: 48px;
+  min-height: 42px;
+}
+.netmate .metric-value {
+  font-family: 'AR PL UKai CN', 'Noto Serif CJK SC', serif;
+  font-size: 25px;
+  font-weight: 800;
+}
+.netmate .metric-grade {
+  font-size: 12px;
+}
+.netmate .home-notice {
+  padding: 13px 16px;
+  border-left: 3px solid var(--primary);
+  background-color: var(--warn-soft);
+}
+.netmate .home-notice-title {
+  font-size: 16px;
+  font-weight: 800;
+}
+.netmate .wifi-row {
+  min-height: 52px;
+  padding: 0 8px;
+}
+.netmate .wifi-row.current {
+  border-radius: 9px;
+  background-color: var(--ok-soft);
+}
+.netmate .wifi-row-name {
+  font-size: 15px;
+  font-weight: 700;
+}
+.netmate .kv-grid {
+  border-bottom: 1px solid var(--line);
+}
+.netmate .kv-grid .kv {
+  min-height: 43px;
+  padding: 0;
+}
+.netmate .wifi-rank {
+  color: var(--text-2);
+  font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+}
+.netmate .campus-panorama {
+  margin: 2px 0 0;
+  opacity: 0.92;
+}
+.netmate.dark .campus-panorama {
+  opacity: 0.86;
+}
 .netmate .dialog-title {
   margin-bottom: 8px;
   font-size: 18px;
