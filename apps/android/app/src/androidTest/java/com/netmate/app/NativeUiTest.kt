@@ -38,7 +38,12 @@ class NativeUiTest {
             for((page,ready)in listOf("运行状态" to Pattern.compile("网络状态|当前 WiFi|未连接 WiFi|正在获取网络状态"),"配置设置" to Pattern.compile("校园网账号"),"运行日志" to Pattern.compile("筛选"),"关于" to Pattern.compile("检查更新"))){
                 device.findObject(By.desc(page)).click()
                 assertNotNull(device.wait(Until.findObject(By.text(ready)),5000))
-                if(page=="运行状态") assertNotNull(device.wait(Until.findObject(By.desc("校园湖畔水彩插画")),5000))
+                if(page=="运行状态") {
+                    // The panorama is intentionally at the bottom of the long home page.
+                    // Bring it into the accessibility viewport before asserting it exists.
+                    assertTrue(UiScrollable(UiSelector().scrollable(true)).scrollIntoView(UiSelector().description("校园湖畔水彩插画")))
+                    assertNotNull(device.wait(Until.findObject(By.desc("校园湖畔水彩插画")),5000))
+                }
                 assertTrue(device.takeScreenshot(java.io.File(screenshots,"$theme-$page.png")))
             }
         }
