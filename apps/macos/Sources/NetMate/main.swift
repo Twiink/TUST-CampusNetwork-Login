@@ -174,7 +174,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         let sidebar = NetMateSidebar(); sidebar.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(sidebar)
         let dockStack = NSStackView(); dockStack.orientation = .vertical; dockStack.alignment = .leading; dockStack.spacing = 16
         dockStack.translatesAutoresizingMaskIntoConstraints = false; sidebar.addSubview(dockStack)
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.5"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.6"
         let brand = hstack(8, in: dockStack, fill: true)
         brand.addArrangedSubview(dockLed)
         if let mark = NSImage(named: "NetMateMarkInkWash") {
