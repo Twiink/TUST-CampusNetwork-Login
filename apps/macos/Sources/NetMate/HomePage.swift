@@ -445,9 +445,14 @@ extension App {
         view.imageScaling = .scaleAxesIndependently
         view.imageAlignment = .alignCenter
         view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.image)
         view.setAccessibilityLabel("校园湖畔水彩插画")
         view.setContentHuggingPriority(.required, for: .vertical)
         view.setContentCompressionResistancePriority(.required, for: .vertical)
+        // Keep the intrinsic pixel size from widening the scroll view and its window.
+        // The banner is constrained to the page column by fillWidth below.
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.heightAnchor.constraint(equalToConstant: 156).isActive = true
         campusPanoramaView = view
         parent.addArrangedSubview(view)
